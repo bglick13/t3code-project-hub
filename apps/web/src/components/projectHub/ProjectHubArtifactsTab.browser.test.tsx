@@ -1068,7 +1068,7 @@ it("collapses the comments rail for an uncommented artifact and remembers resize
       await expect
         .element(screen.getByRole("separator", { name: "Resize comments" }))
         .toBeInTheDocument();
-      await userEvent.click(screen.getByRole("button", { name: /^Comments \(0\)$/ }));
+      await userEvent.click(screen.getByRole("button", { name: /^Comments$/ }));
       await expect.element(showComments).toBeVisible();
 
       const listHandle = screen.getByRole("separator", { name: "Resize artifact list" });
@@ -1218,27 +1218,25 @@ it("lists archived artifacts in the Archived collection and archives/restores th
       </div>,
     );
 
-    // Default Active view does not call artifactList and exposes Archive actions on both the list row and detail header.
-    await expect
-      .element(screen.getByRole("button", { name: "Archive", exact: true }))
-      .toBeVisible();
-    await expect
-      .element(screen.getByRole("button", { name: "Archive artifact Architecture Spec" }))
-      .toBeVisible();
+    // Default Active view does not call artifactList and exposes Archive actions via both the list row and viewer header overflow menus.
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
     expect(mockListArtifacts).not.toHaveBeenCalled();
 
-    // Archive the active artifact from the Active list row -> detail header shows the Archived badge + Restore action.
+    // Archive the active artifact from the Active list row overflow menu -> detail header shows the Archived badge + Restore action in its overflow menu.
     await userEvent.click(
-      screen.getByRole("button", { name: "Archive artifact Architecture Spec" }),
+      screen.getByRole("button", { name: "More actions for Architecture Spec" }),
     );
+    await userEvent.click(page.getByRole("menuitem", { name: "Archive" }));
     expect(mockArchiveArtifact).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       artifactId: ARTIFACT_ID,
       archived: true,
     });
-    await expect
-      .element(screen.getByRole("button", { name: "Restore", exact: true }))
-      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Restore" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
 
     // Switch to the Archived collection -> queries archivedOnly: true and shows archived artifacts.
     await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
@@ -1255,19 +1253,20 @@ it("lists archived artifacts in the Archived collection and archives/restores th
     await userEvent.click(screen.getByRole("button", { name: /^Legacy Migration Guide/i }));
     await expect.element(screen.getByText("Replaced by the v2 sync protocol.")).toBeVisible();
 
-    // Restore directly from the Archived list row.
+    // Restore directly from the Archived list row overflow menu.
     await userEvent.click(
-      screen.getByRole("button", { name: "Restore artifact Legacy Migration Guide" }),
+      screen.getByRole("button", { name: "More actions for Legacy Migration Guide" }),
     );
+    await userEvent.click(page.getByRole("menuitem", { name: "Restore" }));
     expect(mockArchiveArtifact).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       artifactId: ARCHIVED_ARTIFACT_ID,
       archived: false,
     });
     expect(document.querySelector(`[data-artifact-id="${ARCHIVED_ARTIFACT_ID}"]`)).toBeNull();
-    await expect
-      .element(screen.getByRole("button", { name: "Archive", exact: true }))
-      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
   } finally {
     mockArchivedArtifacts = [];
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
@@ -1297,9 +1296,9 @@ it("refreshes open artifact detail when archived externally and handles Archived
       </div>,
     );
 
-    await expect
-      .element(screen.getByRole("button", { name: "Archive", exact: true }))
-      .toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Archive" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
     const readsBeforeExternalArchive = mockReadArtifact.mock.calls.length;
     const historyBeforeExternalArchive = mockArtifactHistory.mock.calls.length;
 
@@ -1327,9 +1326,12 @@ it("refreshes open artifact detail when archived externally and handles Archived
         />
       </div>,
     );
-    await expect
-      .element(screen.getByRole("button", { name: "Restore", exact: true }))
-      .toBeVisible();
+    await vi.waitFor(() => {
+      expect(mockListArtifacts.mock.calls.length).toBeGreaterThan(0);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Restore" })).toBeVisible();
+    await userEvent.keyboard("{Escape}");
     expect(mockReadArtifact.mock.calls.length).toBe(readsBeforeExternalArchive);
     expect(mockArtifactHistory.mock.calls.length).toBe(historyBeforeExternalArchive);
 
@@ -1433,8 +1435,9 @@ it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collap
       </div>,
     );
 
-    await expect.element(screen.getByRole("button", { name: "Open in browser" })).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await expect.element(page.getByRole("menuitem", { name: "Open in browser" })).toBeVisible();
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
     await vi.waitFor(() => {
       expect(mockBrowserPreviewUrl).toHaveBeenCalledWith({
         projectId: PROJECT_ID,
@@ -1449,7 +1452,8 @@ it("expands HTML artifacts to full height, steps prev/next, exits via Esc/Collap
     // Without Electron (web), synchronously opens about:blank during click, severs opener, and
     // shows a clickable fallback link when the browser blocks popups (window.open === null).
     setDesktopBridgeMock(false);
-    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
     await vi.waitFor(() => {
       expect(windowOpenSpy).toHaveBeenCalledWith("about:blank", "_blank");
     });
@@ -1568,7 +1572,8 @@ it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replac
 
     // 1. Click Open in browser on web while mint RPC is still pending:
     //    window.open("about:blank", "_blank") MUST fire synchronously before mint completes.
-    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
     expect(windowOpenSpy).toHaveBeenCalledWith("about:blank", "_blank");
     expect(fakeTab.opener).toBeNull();
     expect(mockReplace).not.toHaveBeenCalled();
@@ -1586,7 +1591,8 @@ it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replac
     mockBrowserPreviewPathOverride = "https://evil.example/api/project-hub/artifacts/preview/a.b";
     mockReplace.mockClear();
     mockClose.mockClear();
-    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
     await vi.waitFor(() => {
       expect(mockClose).toHaveBeenCalledTimes(1);
     });
@@ -1601,7 +1607,8 @@ it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replac
       .spyOn(navigator.clipboard, "writeText")
       .mockResolvedValueOnce(undefined);
     try {
-      await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+      await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+      await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
       const copyButton = screen.getByRole("button", { name: /Copy preview link/i });
       await expect.element(copyButton).toBeVisible();
       expect(screen.container.querySelector('a[target="_blank"]')).toBeNull();
@@ -1618,7 +1625,8 @@ it("P1-4 + P2-6: opens about:blank synchronously before delayed web mint, replac
     // 4. On Web, when window.open is popup-blocked (returns null), keep the clickable <a href> fallback.
     setDesktopBridgeMock(false);
     windowOpenSpy.mockReturnValueOnce(null);
-    await userEvent.click(screen.getByRole("button", { name: "Open in browser" }));
+    await userEvent.click(screen.getByRole("button", { name: "More artifact actions" }));
+    await userEvent.click(page.getByRole("menuitem", { name: "Open in browser" }));
     const webFallbackLink = screen.getByRole("link", { name: /Open preview/i });
     await expect.element(webFallbackLink).toBeVisible();
     expect(webFallbackLink.element().getAttribute("target")).toBe("_blank");

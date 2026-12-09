@@ -24995,8 +24995,6 @@
   "a9e6eb30cbadf291": "Artifact content",
   "bbb056dfb2f5537f": "Artifacts",
   "a08c0c9cd0c333e8": "Zmień rozmiar listy Artifacts",
-  "b4cd5b186b95c680": ["Przywróć artefakt ", ["title"]],
-  "0a82bc5f0a61aae0": ["Archiwizuj artefakt ", ["title"]],
   "f0e44105e5559672": "Zamknij widok rozszerzony",
   "0ac2c6b2b85d22a9": "Zamknij widok rozszerzony (Esc)",
   "f253888c3d220d79": "Artifact version",
@@ -27374,5 +27372,27 @@
     "w tej sesji."
   ],
   "c082cbc934614b37": "Zaplanowane automatyzacje i skrzynka zdarzeń",
-  "f39954487b397d1f": "Otwórz Automatyzację"
+  "f39954487b397d1f": "Otwórz Automatyzację",
+  "66ed2216342365ea": ["Więcej akcji dla ", ["title"]],
+  "bd210ccc92e13d37": "Więcej akcji artefaktu",
+  "28ab6f7db334146b": "Ręcznie",
+  "0ae9a0095329e54f": "Bezczynność",
+  "b5f7bd4fdd357587": "Zaplanowane",
+  "45ef5e06a7bdf0f6": "W kolejce",
+  "b95de944a7aa476c": "W trakcie",
+  "cc22ddb488f45621": "Ukończono",
+  "100a97cfb69bb473": "Niepowodzenie",
+  "56c86a7c61ad72f4": "Cofnięto",
+  "6e2c2727289cfe60": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " skonsolidowany plik"],
+        "few": [["count"], " skonsolidowane pliki"],
+        "many": [["count"], " skonsolidowanych plików"],
+        "other": [["count"], " skonsolidowanego pliku"]
+      }
+    ]
+  ]
 }

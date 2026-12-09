@@ -23366,8 +23366,6 @@
   "a9e6eb30cbadf291": "Artifact content",
   "bbb056dfb2f5537f": "Artifacts",
   "a08c0c9cd0c333e8": "Redimensionar a lista de Artifacts",
-  "b4cd5b186b95c680": ["Restaurar artefato ", ["title"]],
-  "0a82bc5f0a61aae0": ["Arquivar artefato ", ["title"]],
   "f0e44105e5559672": "Sair da visualização expandida",
   "0ac2c6b2b85d22a9": "Sair da visualização expandida (Esc)",
   "f253888c3d220d79": "Artifact version",
@@ -25668,5 +25666,25 @@
     "nesta sessão."
   ],
   "c082cbc934614b37": "Automações agendadas e caixa de eventos",
-  "f39954487b397d1f": "Abrir Automação"
+  "f39954487b397d1f": "Abrir Automação",
+  "66ed2216342365ea": ["Mais ações para ", ["title"]],
+  "bd210ccc92e13d37": "Mais ações do artefato",
+  "28ab6f7db334146b": "Manual",
+  "0ae9a0095329e54f": "Ocioso",
+  "b5f7bd4fdd357587": "Agendado",
+  "45ef5e06a7bdf0f6": "Na fila",
+  "b95de944a7aa476c": "Em execução",
+  "cc22ddb488f45621": "Concluído",
+  "100a97cfb69bb473": "Falhou",
+  "56c86a7c61ad72f4": "Revertido",
+  "6e2c2727289cfe60": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " arquivo consolidado"],
+        "other": [["count"], " arquivos consolidados"]
+      }
+    ]
+  ]
 }

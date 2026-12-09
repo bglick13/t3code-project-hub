@@ -30,11 +30,10 @@ import {
   ExternalLinkIcon,
   EyeIcon,
   FileCodeIcon,
-  GlobeIcon,
-  LockIcon,
   Maximize2Icon,
   MessageSquareIcon,
   Minimize2Icon,
+  MoreHorizontalIcon,
   PanelRightIcon,
   PinIcon,
   PlusIcon,
@@ -57,6 +56,7 @@ import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
@@ -246,7 +246,7 @@ export function ProjectHubArtifactsTab({
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
   const [loadingContent, setLoadingContent] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [pinning, setPinning] = useState(false);
+  const [pinningArtifactId, setPinningArtifactId] = useState<string | null>(null);
   const [openingInBrowser, setOpeningInBrowser] = useState(false);
   const [blockedPreviewState, setBlockedPreviewState] = useState<{
     readonly url: string;
@@ -917,10 +917,10 @@ export function ProjectHubArtifactsTab({
     setArchivedRefreshNonce((prev) => prev + 1);
   };
 
-  const handleTogglePin = async () => {
-    const meta = selectedMeta ?? loaded?.artifact;
-    if (!meta) return;
-    setPinning(true);
+  const handleTogglePin = async (target?: ProjectArtifactMeta) => {
+    const meta = target ?? fresherLoadedMeta ?? selectedMeta ?? loaded?.artifact;
+    if (!meta || !canPin || pinningArtifactId !== null) return;
+    setPinningArtifactId(meta.id);
     const result = await pinArtifact({
       environmentId,
       input: {
@@ -929,14 +929,22 @@ export function ProjectHubArtifactsTab({
         pinned: !meta.pinned,
       },
     });
-    setPinning(false);
+    setPinningArtifactId(null);
     if (result._tag === "Success") {
+      const updated = result.value;
       setLoaded((prev) =>
-        prev && prev.artifact.id === result.value.id ? { ...prev, artifact: result.value } : prev,
+        prev && prev.artifact.id === updated.id ? { ...prev, artifact: updated } : prev,
+      );
+      setArchivedArtifacts((prev) =>
+        prev === null
+          ? null
+          : prev.some((item) => item.id === updated.id)
+            ? sortArtifacts(prev.map((item) => (item.id === updated.id ? updated : item)))
+            : prev,
       );
       toastManager.add({
         type: "success",
-        title: result.value.pinned ? gt`Artifact pinned` : gt`Artifact unpinned`,
+        title: updated.pinned ? gt`Artifact pinned` : gt`Artifact unpinned`,
       });
     } else {
       toastManager.add({
@@ -1610,123 +1618,131 @@ export function ProjectHubArtifactsTab({
                     const isShareOutdated =
                       activeShare !== null &&
                       artifact.currentVersion > activeShare.publishedVersion;
+                    const rowMetadataParts = [
+                      artifactKindLabel(artifact.kind, resolveMessage),
+                      `v${artifact.currentVersion}`,
+                      ...(activeShare !== null
+                        ? [gt({ context: "artifact collection filter" })`Shared`]
+                        : []),
+                      ...(isArchived
+                        ? [gt({ context: "artifact collection filter" })`Archived`]
+                        : []),
+                      formatHubTimestamp(artifact.updatedAt, resolveMessage),
+                    ];
+                    const isRowBusy =
+                      pinningArtifactId === artifact.id || archivingArtifactId === artifact.id;
+                    const showRowOverflow = canPin || canArchive;
                     return (
                       <div
                         key={artifact.id}
                         data-artifact-id={artifact.id}
-                        className={
-                          isSelected
-                            ? "flex w-full items-start gap-1.5 rounded-md bg-accent px-2.5 py-2.5"
-                            : "flex w-full items-start gap-1.5 rounded-md px-2.5 py-2.5 transition-colors hover:bg-accent/60"
-                        }
+                        className={cn(
+                          "group flex w-full items-start gap-1.5 rounded-md px-2.5 py-2 transition-colors",
+                          isSelected ? "bg-accent" : "hover:bg-accent/60",
+                        )}
                       >
                         <button
                           type="button"
                           onClick={() => handleSelectArtifact(artifact.id)}
-                          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-1.5 text-left"
+                          className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-left"
                         >
-                          <div className="flex items-start justify-between gap-1.5">
-                            <span className="line-clamp-1 text-sm font-medium text-foreground">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">
                               {artifact.title}
                             </span>
                             {artifact.pinned ? (
-                              <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                              <PinIcon
+                                aria-label={gt`Pinned`}
+                                className="size-3 shrink-0 text-muted-foreground"
+                              />
                             ) : null}
                           </div>
-                          <div className="flex flex-wrap items-center gap-1">
-                            {isArchived ? (
-                              <Badge variant="outline" size="sm">
-                                <T>Archived</T>
-                              </Badge>
-                            ) : null}
-                            <Badge variant="secondary" size="sm">
-                              {artifactKindLabel(artifact.kind, resolveMessage)}
-                            </Badge>
-                            <Badge variant="outline" size="sm">
-                              {`v${artifact.currentVersion}`}
-                            </Badge>
-                            {activeShare !== null ? (
-                              <Badge variant="secondary" size="sm">
-                                {activeShare.accessMode === "public" ? (
-                                  <>
-                                    <GlobeIcon className="size-3" />
-                                    <T>Shared</T>
-                                  </>
-                                ) : (
-                                  <>
-                                    <LockIcon className="size-3" />
-                                    <T>Shared</T>
-                                  </>
-                                )}
-                              </Badge>
-                            ) : null}
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                            <span className="truncate">{rowMetadataParts.join(" · ")}</span>
                             {isShareOutdated ? (
                               <Badge variant="warning" size="sm">
                                 <T>Outdated</T>
                               </Badge>
                             ) : null}
-                            {artifact.tags.slice(0, 3).map((tag) => (
-                              <Badge key={tag} variant="outline" size="sm">
-                                {tag}
-                              </Badge>
-                            ))}
                           </div>
-                          {artifact.summary ? (
-                            <p className="line-clamp-2 text-xs text-muted-foreground">
-                              {artifact.summary}
-                            </p>
-                          ) : null}
                         </button>
-                        {collection === "shared" && activeShare !== null ? (
-                          <div className="flex shrink-0 items-center gap-1">
-                            <Button
-                              size="icon-xs"
-                              variant="outline"
-                              aria-label={gt`Copy share link for ${{ title: artifact.title }}`}
-                              title={gt`Copy share link`}
-                              disabled={copyingShareArtifactId === artifact.id}
-                              onClick={() => void handleQuickCopyShareUrl(artifact.id)}
-                            >
-                              <CopyIcon />
-                            </Button>
-                            {canRevokeShare ? (
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {collection === "shared" && activeShare !== null ? (
+                            <>
                               <Button
                                 size="icon-xs"
-                                variant="destructive"
-                                aria-label={gt`Revoke share link for ${{ title: artifact.title }}`}
-                                title={gt`Revoke share link`}
-                                disabled={revokingShareArtifactId === artifact.id}
-                                onClick={() => void handleQuickRevokeShare(artifact.id)}
+                                variant="outline"
+                                aria-label={gt`Copy share link for ${{ title: artifact.title }}`}
+                                title={gt`Copy share link`}
+                                disabled={copyingShareArtifactId === artifact.id}
+                                onClick={() => void handleQuickCopyShareUrl(artifact.id)}
                               >
-                                <Trash2Icon />
+                                <CopyIcon />
                               </Button>
-                            ) : null}
-                          </div>
-                        ) : canArchive ? (
-                          isArchived ? (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              aria-label={gt`Restore artifact ${{ title: artifact.title }}`}
-                              disabled={archivingArtifactId === artifact.id}
-                              onClick={() => void handleSetArchived(artifact.id, false)}
-                            >
-                              <RotateCcwIcon />
-                              <T>Restore</T>
-                            </Button>
-                          ) : (
-                            <Button
-                              size="xs"
-                              variant="outline"
-                              aria-label={gt`Archive artifact ${{ title: artifact.title }}`}
-                              disabled={archivingArtifactId === artifact.id}
-                              onClick={() => void handleSetArchived(artifact.id, true)}
-                            >
-                              <ArchiveIcon />
-                              <T>Archive</T>
-                            </Button>
-                          )
-                        ) : null}
+                              {canRevokeShare ? (
+                                <Button
+                                  size="icon-xs"
+                                  variant="destructive"
+                                  aria-label={gt`Revoke share link for ${{ title: artifact.title }}`}
+                                  title={gt`Revoke share link`}
+                                  disabled={revokingShareArtifactId === artifact.id}
+                                  onClick={() => void handleQuickRevokeShare(artifact.id)}
+                                >
+                                  <Trash2Icon />
+                                </Button>
+                              ) : null}
+                            </>
+                          ) : null}
+                          {showRowOverflow ? (
+                            <div className="opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                              <Menu>
+                                <MenuTrigger
+                                  aria-label={gt`More actions for ${{ title: artifact.title }}`}
+                                  title={gt`More artifact actions`}
+                                  render={
+                                    <Button
+                                      size="icon-micro"
+                                      variant="ghost"
+                                      disabled={isRowBusy}
+                                    />
+                                  }
+                                >
+                                  <MoreHorizontalIcon className="size-3.5" />
+                                </MenuTrigger>
+                                <MenuPopup align="end">
+                                  {canPin ? (
+                                    <MenuItem
+                                      disabled={pinningArtifactId === artifact.id}
+                                      onClick={() => void handleTogglePin(artifact)}
+                                    >
+                                      <PinIcon />
+                                      {artifact.pinned ? <T>Unpin</T> : <T>Pin</T>}
+                                    </MenuItem>
+                                  ) : null}
+                                  {canArchive ? (
+                                    isArchived ? (
+                                      <MenuItem
+                                        disabled={archivingArtifactId === artifact.id}
+                                        onClick={() => void handleSetArchived(artifact.id, false)}
+                                      >
+                                        <RotateCcwIcon />
+                                        <T>Restore</T>
+                                      </MenuItem>
+                                    ) : (
+                                      <MenuItem
+                                        disabled={archivingArtifactId === artifact.id}
+                                        onClick={() => void handleSetArchived(artifact.id, true)}
+                                      >
+                                        <ArchiveIcon />
+                                        <T>Archive</T>
+                                      </MenuItem>
+                                    )
+                                  ) : null}
+                                </MenuPopup>
+                              </Menu>
+                            </div>
+                          ) : null}
+                        </div>
                       </div>
                     );
                   })
@@ -1898,8 +1914,8 @@ export function ProjectHubArtifactsTab({
                       <Button
                         size="xs"
                         variant={displayArtifact.pinned ? "secondary" : "ghost"}
-                        disabled={pinning}
-                        onClick={() => void handleTogglePin()}
+                        disabled={pinningArtifactId === displayArtifact.id}
+                        onClick={() => void handleTogglePin(displayArtifact)}
                       >
                         <PinIcon />
                         {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
@@ -1932,61 +1948,77 @@ export function ProjectHubArtifactsTab({
                       <h2 className="truncate text-sm font-semibold text-foreground">
                         {displayArtifact.title}
                       </h2>
+                      {displayArtifact.pinned ? (
+                        <PinIcon
+                          aria-label={gt`Pinned`}
+                          className="size-3 shrink-0 text-muted-foreground"
+                        />
+                      ) : null}
                       {displayArtifact.archivedAt !== null ? (
                         <Badge variant="outline" size="sm">
                           <T>Archived</T>
                         </Badge>
                       ) : null}
-                      <Badge variant="secondary" size="sm">
+                      <span className="text-xs text-muted-foreground">
                         {artifactKindLabel(displayArtifact.kind, resolveMessage)}
-                      </Badge>
+                      </span>
                       <span className="font-mono text-xs text-muted-foreground">
                         {displayArtifact.slug}
                       </span>
+                      {displayArtifact.tags.map((tag) => (
+                        <Badge key={tag} variant="outline" size="sm">
+                          {tag}
+                        </Badge>
+                      ))}
                     </div>
                     {displayArtifact.summary ? (
                       <p className="text-xs text-muted-foreground">{displayArtifact.summary}</p>
                     ) : null}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1">
                     {(!rawView && displayArtifact.kind === "markdown") ||
                     commentThreads.length > 0 ||
                     sharesByArtifactId.has(displayArtifact.id) ? (
                       <Button
                         size="xs"
-                        variant={showCommentsPane ? "secondary" : "outline"}
+                        variant={showCommentsPane ? "secondary" : "ghost"}
                         aria-pressed={showCommentsPane}
                         onClick={toggleCommentsPane}
                       >
                         <MessageSquareIcon />
-                        <T>
-                          Comments (<Var>{openCommentCount}</Var>)
-                        </T>
+                        {openCommentCount > 0 ? (
+                          <T>
+                            Comments (<Var>{openCommentCount}</Var>)
+                          </T>
+                        ) : (
+                          <T>Comments</T>
+                        )}
                       </Button>
                     ) : null}
 
-                    {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        onClick={() => setRawView((prev) => !prev)}
-                      >
-                        {rawView ? <EyeIcon /> : <CodeIcon />}
-                        {rawView ? <T>Preview</T> : <T>Raw</T>}
-                      </Button>
-                    ) : null}
-
-                    {displayArtifact.kind === "html" && canOpenInBrowser ? (
-                      <Button
-                        size="xs"
-                        variant="outline"
-                        disabled={openingInBrowser}
-                        onClick={() => void handleOpenInBrowser()}
-                      >
-                        <ExternalLinkIcon />
-                        {openingInBrowser ? <T>Opening...</T> : <T>Open in browser</T>}
-                      </Button>
+                    {versions.length > 0 ? (
+                      <div className="shrink-0">
+                        <Select
+                          value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
+                          onValueChange={handleVersionChange}
+                        >
+                          <SelectTrigger
+                            size="xs"
+                            variant="ghost"
+                            aria-label={gt`Artifact version`}
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {versions.map((ver) => (
+                              <SelectItem key={ver.id} value={String(ver.version)}>
+                                {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </div>
                     ) : null}
 
                     <ArtifactSharePopover
@@ -2004,72 +2036,82 @@ export function ProjectHubArtifactsTab({
                       onShareChanged={handleShareChanged}
                     />
 
-                    {versions.length > 0 ? (
-                      <div className="w-36">
-                        <Select
-                          value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
-                          onValueChange={handleVersionChange}
-                        >
-                          <SelectTrigger size="xs" aria-label={gt`Artifact version`}>
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectPopup>
-                            {versions.map((ver) => (
-                              <SelectItem key={ver.id} value={String(ver.version)}>
-                                {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
-                              </SelectItem>
-                            ))}
-                          </SelectPopup>
-                        </Select>
-                      </div>
-                    ) : null}
-
-                    {canPin ? (
-                      <Button
-                        size="xs"
-                        variant={displayArtifact.pinned ? "secondary" : "outline"}
-                        disabled={pinning}
-                        onClick={() => void handleTogglePin()}
-                      >
-                        <PinIcon />
-                        {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
-                      </Button>
-                    ) : null}
-
-                    {canArchive ? (
-                      displayArtifact.archivedAt !== null ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={archivingArtifactId === displayArtifact.id}
-                          onClick={() => void handleSetArchived(displayArtifact.id, false)}
-                        >
-                          <RotateCcwIcon />
-                          <T>Restore</T>
-                        </Button>
-                      ) : (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={archivingArtifactId === displayArtifact.id}
-                          onClick={() => void handleSetArchived(displayArtifact.id, true)}
-                        >
-                          <ArchiveIcon />
-                          <T>Archive</T>
-                        </Button>
-                      )
-                    ) : null}
-
                     <Button
                       ref={expandButtonRef}
                       size="icon-xs"
-                      variant="outline"
+                      variant="ghost"
                       onClick={() => setExpanded(true)}
                       aria-label={gt`Expand artifact`}
                       title={gt`Expand artifact`}
                     >
                       <Maximize2Icon />
                     </Button>
+
+                    {displayArtifact.kind === "markdown" ||
+                    displayArtifact.kind === "html" ||
+                    canPin ||
+                    canArchive ? (
+                      <Menu>
+                        <MenuTrigger
+                          aria-label={gt`More artifact actions`}
+                          title={gt`More artifact actions`}
+                          render={<Button size="icon-xs" variant="ghost" />}
+                        >
+                          <MoreHorizontalIcon />
+                        </MenuTrigger>
+                        <MenuPopup align="end">
+                          {displayArtifact.kind === "markdown" ||
+                          displayArtifact.kind === "html" ? (
+                            <MenuItem onClick={() => setRawView((prev) => !prev)}>
+                              {rawView ? <EyeIcon /> : <CodeIcon />}
+                              {rawView ? <T>Preview</T> : <T>Raw</T>}
+                            </MenuItem>
+                          ) : null}
+                          {displayArtifact.kind === "html" && canOpenInBrowser ? (
+                            <MenuItem
+                              disabled={openingInBrowser}
+                              onClick={() => void handleOpenInBrowser()}
+                            >
+                              <ExternalLinkIcon />
+                              {openingInBrowser ? <T>Opening...</T> : <T>Open in browser</T>}
+                            </MenuItem>
+                          ) : null}
+                          {(displayArtifact.kind === "markdown" ||
+                            displayArtifact.kind === "html") &&
+                          (canPin || canArchive) ? (
+                            <MenuSeparator />
+                          ) : null}
+                          {canPin ? (
+                            <MenuItem
+                              disabled={pinningArtifactId === displayArtifact.id}
+                              onClick={() => void handleTogglePin(displayArtifact)}
+                            >
+                              <PinIcon />
+                              {displayArtifact.pinned ? <T>Unpin</T> : <T>Pin</T>}
+                            </MenuItem>
+                          ) : null}
+                          {canArchive ? (
+                            displayArtifact.archivedAt !== null ? (
+                              <MenuItem
+                                disabled={archivingArtifactId === displayArtifact.id}
+                                onClick={() => void handleSetArchived(displayArtifact.id, false)}
+                              >
+                                <RotateCcwIcon />
+                                <T>Restore</T>
+                              </MenuItem>
+                            ) : (
+                              <MenuItem
+                                disabled={archivingArtifactId === displayArtifact.id}
+                                onClick={() => void handleSetArchived(displayArtifact.id, true)}
+                              >
+                                <ArchiveIcon />
+                                <T>Archive</T>
+                              </MenuItem>
+                            )
+                          ) : null}
+                        </MenuPopup>
+                      </Menu>
+                    ) : null}
                   </div>
                 </div>
               )}

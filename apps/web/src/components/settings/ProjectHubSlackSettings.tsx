@@ -1229,7 +1229,7 @@ function ProjectHubSlackEnvironmentPanel({
         </div>
 
         {status?.transportMode === "relay" ? (
-          <p className="px-3 pb-1 text-xs text-muted-foreground sm:px-4">
+          <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
             <T>
               Your Slack account is authorized automatically when you connect. Add additional
               teammates by Slack User ID below.
@@ -1306,33 +1306,32 @@ function ProjectHubSlackEnvironmentPanel({
           </>
         )}
 
-        <div className="flex flex-col gap-2 px-3 py-3 sm:px-4">
-          {status && status.users.length > 0 ? (
-            <div className="flex flex-col divide-y rounded-lg border">
-              {status.users.map((user) => (
-                <div
-                  key={user.userId}
-                  className="flex items-center justify-between gap-2 px-3 py-2 text-sm"
-                >
-                  <div className="flex min-w-0 flex-col">
-                    <span className="truncate font-medium text-foreground">
-                      {user.displayName || user.userId}
-                    </span>
-                    <span className="font-mono text-xs text-muted-foreground">{user.userId}</span>
-                  </div>
-                  <Button
-                    size="icon-xs"
-                    variant="ghost-muted"
-                    disabled={!canManageUsers || busyAction !== null}
-                    aria-label={gt`Remove Slack operator ${{ userId: user.userId }}`}
-                    onClick={() => void handleRemoveUser(user.userId)}
-                  >
-                    <Trash2Icon className="size-3.5" />
-                  </Button>
-                </div>
-              ))}
+        {status && status.users.length > 0 ? (
+          status.users.map((user) => (
+            <div
+              key={user.userId}
+              data-slack-operator-id={user.userId}
+              className="flex items-center justify-between gap-2 px-3 py-2.5 text-sm sm:px-4"
+            >
+              <div className="flex min-w-0 flex-col">
+                <span className="truncate font-medium text-foreground">
+                  {user.displayName || user.userId}
+                </span>
+                <span className="font-mono text-xs text-muted-foreground">{user.userId}</span>
+              </div>
+              <Button
+                size="icon-xs"
+                variant="ghost-muted"
+                disabled={!canManageUsers || busyAction !== null}
+                aria-label={gt`Remove Slack operator ${{ userId: user.userId }}`}
+                onClick={() => void handleRemoveUser(user.userId)}
+              >
+                <Trash2Icon className="size-3.5" />
+              </Button>
             </div>
-          ) : (
+          ))
+        ) : (
+          <div className="px-3 py-3 sm:px-4">
             <p className="text-xs text-muted-foreground">
               {status?.transportMode === "relay" ? (
                 <T>No Slack operators are authorized yet. Add a Slack user ID below.</T>
@@ -1343,39 +1342,39 @@ function ProjectHubSlackEnvironmentPanel({
                 </T>
               )}
             </p>
-          )}
-
-          <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-            <Input
-              size="sm"
-              value={manualUserId}
-              disabled={!canManageUsers || !status?.configured || busyAction !== null}
-              placeholder={gt`Slack User ID (e.g. U0123456789)`}
-              aria-label={gt`Slack User ID`}
-              onChange={(event) => setManualUserId(event.currentTarget.value)}
-            />
-            <Input
-              size="sm"
-              value={manualDisplayName}
-              disabled={!canManageUsers || !status?.configured || busyAction !== null}
-              placeholder={gt`Display name (optional)`}
-              aria-label={gt`Operator display name`}
-              onChange={(event) => setManualDisplayName(event.currentTarget.value)}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                !canManageUsers ||
-                !status?.configured ||
-                manualUserId.trim().length === 0 ||
-                busyAction !== null
-              }
-              onClick={() => void handleAddUser()}
-            >
-              <T>Add operator</T>
-            </Button>
           </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-2 px-3 py-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:px-4">
+          <Input
+            size="sm"
+            value={manualUserId}
+            disabled={!canManageUsers || !status?.configured || busyAction !== null}
+            placeholder={gt`Slack User ID (e.g. U0123456789)`}
+            aria-label={gt`Slack User ID`}
+            onChange={(event) => setManualUserId(event.currentTarget.value)}
+          />
+          <Input
+            size="sm"
+            value={manualDisplayName}
+            disabled={!canManageUsers || !status?.configured || busyAction !== null}
+            placeholder={gt`Display name (optional)`}
+            aria-label={gt`Operator display name`}
+            onChange={(event) => setManualDisplayName(event.currentTarget.value)}
+          />
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={
+              !canManageUsers ||
+              !status?.configured ||
+              manualUserId.trim().length === 0 ||
+              busyAction !== null
+            }
+            onClick={() => void handleAddUser()}
+          >
+            <T>Add operator</T>
+          </Button>
         </div>
       </SettingsSection>
 

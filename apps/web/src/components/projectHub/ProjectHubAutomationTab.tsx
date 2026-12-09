@@ -38,6 +38,8 @@ import {
   type ProjectDreamErrorCategory,
   type ProjectDreamErrorDiagnostic,
   type ProjectDreamRun,
+  type ProjectDreamRunStatus,
+  type ProjectDreamTrigger,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCircuitBreakerState,
@@ -69,7 +71,7 @@ import {
   ShieldCheckIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { Fragment, useEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
 import { useNowAfter } from "../../hooks/useDeadline";
@@ -156,6 +158,21 @@ const INBOX_STATUS_FILTERS: ReadonlyArray<{
   { value: "failed", label: msg({ context: "inbox event status" })`Failed` },
   { value: "superseded", label: msg({ context: "inbox event status" })`Superseded` },
 ];
+
+const DREAM_TRIGGER_LABELS: Readonly<Record<ProjectDreamTrigger, string | Msg>> = {
+  manual: msg({ context: "dream run trigger" })`Manual`,
+  idle: msg({ context: "dream run trigger" })`Idle`,
+  scheduled: msg({ context: "dream run trigger" })`Scheduled`,
+};
+
+const DREAM_STATUS_LABELS: Readonly<Record<ProjectDreamRunStatus, string | Msg>> = {
+  queued: msg({ context: "dream run status" })`Queued`,
+  running: msg({ context: "dream run status" })`Running`,
+  completed: msg({ context: "dream run status" })`Completed`,
+  partial: msg({ context: "dream run status" })`Partial`,
+  failed: msg({ context: "dream run status" })`Failed`,
+  reverted: msg({ context: "dream run status" })`Reverted`,
+};
 
 const DREAM_ERROR_CATEGORY_LABELS: Readonly<Record<ProjectDreamErrorCategory, string | Msg>> = {
   auth: msg({ context: "dream error category" })`Authentication`,
@@ -2040,6 +2057,75 @@ export function ProjectHubAutomationTab({
                   const canRevertRun =
                     (run.status === "completed" || run.status === "partial") &&
                     (run.revisions.length > 0 || run.changedPaths.length > 0);
+                  const metadataItems: Array<{ readonly key: string; readonly label: string }> = [
+                    { key: "trigger", label: resolveMessage(DREAM_TRIGGER_LABELS[run.trigger]) },
+                  ];
+                  if (run.status === "queued" || run.status === "running") {
+                    metadataItems.push({
+                      key: "status",
+                      label: resolveMessage(DREAM_STATUS_LABELS[run.status]),
+                    });
+                  } else if (run.status === "reverted" && !run.revertedAt) {
+                    metadataItems.push({
+                      key: "status",
+                      label: resolveMessage(DREAM_STATUS_LABELS.reverted),
+                    });
+                  }
+                  if (run.modelSelection) {
+                    metadataItems.push({ key: "model", label: run.modelSelection.model });
+                  }
+                  if (run.changedPaths.length > 0) {
+                    metadataItems.push({
+                      key: "files",
+                      label: gt`${plural(
+                        { count: run.changedPaths.length },
+                        {
+                          one: part`${{ count: run.changedPaths.length }} file consolidated`,
+                          other: part`${{ count: run.changedPaths.length }} files consolidated`,
+                        },
+                      )}`,
+                    });
+                  }
+                  if (diagnostics && diagnostics.weeklyRollupPaths.length > 0) {
+                    metadataItems.push({
+                      key: "rollups",
+                      label: gt`${plural(
+                        { count: diagnostics.weeklyRollupPaths.length },
+                        {
+                          one: part`${{ count: diagnostics.weeklyRollupPaths.length }} weekly rollup`,
+                          other: part`${{ count: diagnostics.weeklyRollupPaths.length }} weekly rollups`,
+                        },
+                      )}`,
+                    });
+                  }
+                  if (diagnostics?.remainingInputCount) {
+                    metadataItems.push({
+                      key: "remaining",
+                      label: gt`${plural(
+                        { count: diagnostics.remainingInputCount },
+                        {
+                          one: part`${{ count: diagnostics.remainingInputCount }} item left`,
+                          other: part`${{ count: diagnostics.remainingInputCount }} items left`,
+                        },
+                      )}`,
+                    });
+                  }
+                  if (diagnostics && diagnostics.proposedTaskCount > 0) {
+                    metadataItems.push({
+                      key: "proposals",
+                      label: gt`${plural(
+                        { count: diagnostics.proposedTaskCount },
+                        {
+                          one: part`${{ count: diagnostics.proposedTaskCount }} proposed task`,
+                          other: part`${{ count: diagnostics.proposedTaskCount }} proposed tasks`,
+                        },
+                      )}`,
+                    });
+                  }
+                  metadataItems.push({
+                    key: "started",
+                    label: formatHubTimestamp(run.startedAt, resolveMessage),
+                  });
                   return (
                     <div
                       key={run.id}
@@ -2048,20 +2134,36 @@ export function ProjectHubAutomationTab({
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant={dreamRunStatusBadgeVariant(run.status)} size="sm">
-                              {run.status === "partial"
-                                ? gt({ context: "dream run status" })`Partial`
-                                : run.status}
-                            </Badge>
-                            <Badge variant="outline" size="sm">
-                              {run.trigger}
-                            </Badge>
-                            {run.modelSelection ? (
-                              <Badge variant="secondary" size="sm">
-                                {run.modelSelection.model}
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                            {run.status === "failed" || run.status === "partial" ? (
+                              <Badge variant={dreamRunStatusBadgeVariant(run.status)} size="sm">
+                                {resolveMessage(DREAM_STATUS_LABELS[run.status])}
                               </Badge>
                             ) : null}
+                            <div
+                              data-dream-run-meta="true"
+                              className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground"
+                            >
+                              {metadataItems.map((item, idx) => (
+                                <Fragment key={item.key}>
+                                  {idx > 0 ? <span aria-hidden="true">·</span> : null}
+                                  <span>{item.label}</span>
+                                </Fragment>
+                              ))}
+                              {run.revertedAt ? (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    <T>
+                                      Reverted{" "}
+                                      <Var>
+                                        {formatHubTimestamp(run.revertedAt, resolveMessage)}
+                                      </Var>
+                                    </T>
+                                  </span>
+                                </>
+                              ) : null}
+                            </div>
                             {diagnostics && diagnostics.codeDriftCount > 0 ? (
                               <Badge variant="warning" size="sm">
                                 {gt`${plural(
@@ -2073,55 +2175,11 @@ export function ProjectHubAutomationTab({
                                 )}`}
                               </Badge>
                             ) : null}
-                            {diagnostics && diagnostics.weeklyRollupPaths.length > 0 ? (
-                              <Badge variant="outline" size="sm">
-                                {gt`${plural(
-                                  { count: diagnostics.weeklyRollupPaths.length },
-                                  {
-                                    one: part`${{ count: diagnostics.weeklyRollupPaths.length }} weekly rollup`,
-                                    other: part`${{ count: diagnostics.weeklyRollupPaths.length }} weekly rollups`,
-                                  },
-                                )}`}
-                              </Badge>
-                            ) : null}
-                            {diagnostics?.remainingInputCount ? (
-                              <Badge variant="outline" size="sm">
-                                {gt`${plural(
-                                  { count: diagnostics.remainingInputCount },
-                                  {
-                                    one: part`${{ count: diagnostics.remainingInputCount }} item left`,
-                                    other: part`${{ count: diagnostics.remainingInputCount }} items left`,
-                                  },
-                                )}`}
-                              </Badge>
-                            ) : null}
                             {diagnostics?.staleRequestIds &&
                             diagnostics.staleRequestIds.length > 0 ? (
                               <Badge variant="warning" size="sm">
                                 {gt`Still wanted? ${{ ids: diagnostics.staleRequestIds.join(", ") }}`}
                               </Badge>
-                            ) : null}
-                            {diagnostics && diagnostics.proposedTaskCount > 0 ? (
-                              <Badge variant="secondary" size="sm">
-                                {gt`${plural(
-                                  { count: diagnostics.proposedTaskCount },
-                                  {
-                                    one: part`${{ count: diagnostics.proposedTaskCount }} proposed task`,
-                                    other: part`${{ count: diagnostics.proposedTaskCount }} proposed tasks`,
-                                  },
-                                )}`}
-                              </Badge>
-                            ) : null}
-                            <span className="text-xs text-muted-foreground">
-                              {formatHubTimestamp(run.startedAt, resolveMessage)}
-                            </span>
-                            {run.revertedAt ? (
-                              <span className="text-xs text-muted-foreground">
-                                <T>
-                                  Reverted{" "}
-                                  <Var>{formatHubTimestamp(run.revertedAt, resolveMessage)}</Var>
-                                </T>
-                              </span>
                             ) : null}
                           </div>
                           {run.summary ? (
@@ -2162,11 +2220,9 @@ export function ProjectHubAutomationTab({
                             </div>
                           ) : null}
                           {run.changedPaths.length > 0 ? (
-                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 pt-0.5 font-mono text-2xs text-muted-foreground">
                               {run.changedPaths.map((relPath) => (
-                                <Badge key={relPath} variant="outline" size="sm">
-                                  {relPath}
-                                </Badge>
+                                <span key={relPath}>{relPath}</span>
                               ))}
                             </div>
                           ) : null}

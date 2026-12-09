@@ -351,30 +351,37 @@ export function ProjectHubThreadsTab({
                       <button
                         key={artifact.id}
                         type="button"
+                        data-threads-artifact-card={artifact.id}
                         onClick={() => onOpenArtifact(artifact.id)}
-                        className="group relative flex w-36 shrink-0 cursor-pointer flex-col gap-1.5 rounded-lg border border-border bg-card p-2.5 text-left transition-colors hover:border-foreground/30 hover:bg-accent/30"
+                        className="group relative flex w-44 shrink-0 cursor-pointer flex-col justify-between gap-1.5 rounded-lg border border-border bg-card px-2.5 py-2 text-left transition-colors hover:border-foreground/30 hover:bg-accent/30"
                       >
-                        <div className="flex h-14 flex-col justify-between rounded border border-border/60 bg-background/80 p-2">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="flex items-center gap-1 text-3xs font-medium uppercase tracking-wide text-muted-foreground">
-                              <KindIcon className="size-3 shrink-0" />
-                              {artifactKindLabel(artifact.kind, resolveMessage)}
+                        <div className="flex min-w-0 flex-col gap-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="truncate text-xs font-medium text-foreground">
+                              {artifact.title}
                             </span>
-                            {artifact.pinned ? (
-                              <PinIcon className="size-3 shrink-0 text-foreground" />
-                            ) : null}
+                            <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
+                              {formatHubTimestamp(artifact.updatedAt, resolveMessage)}
+                            </span>
                           </div>
-                          <p className="line-clamp-2 text-3xs leading-tight text-muted-foreground">
+                          <p className="line-clamp-2 text-2xs leading-snug text-muted-foreground">
                             {artifact.summary || artifact.slug}
                           </p>
                         </div>
-                        <div className="flex items-center justify-between gap-1">
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {artifact.title}
+                        <div className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+                          <span className="flex items-center gap-1">
+                            <KindIcon className="size-3 shrink-0" />
+                            {artifactKindLabel(artifact.kind, resolveMessage)}
                           </span>
-                          <span className="shrink-0 text-3xs tabular-nums text-muted-foreground">
-                            {formatHubTimestamp(artifact.updatedAt, resolveMessage)}
-                          </span>
+                          {artifact.pinned ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="flex items-center gap-0.5">
+                                <PinIcon className="size-2.5 shrink-0" />
+                                <T>Pinned</T>
+                              </span>
+                            </>
+                          ) : null}
                         </div>
                       </button>
                     );

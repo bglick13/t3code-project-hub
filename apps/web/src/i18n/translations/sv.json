@@ -23200,8 +23200,6 @@
   "a9e6eb30cbadf291": "Artifact content",
   "bbb056dfb2f5537f": "Artifacts",
   "a08c0c9cd0c333e8": "Ändra storlek på Artifacts-listan",
-  "b4cd5b186b95c680": ["Återställ artefakt ", ["title"]],
-  "0a82bc5f0a61aae0": ["Arkivera artefakt ", ["title"]],
   "f0e44105e5559672": "Avsluta utökad vy",
   "0ac2c6b2b85d22a9": "Avsluta utökad vy (Esc)",
   "f253888c3d220d79": "Artifact version",
@@ -25496,5 +25494,25 @@
     "för den här sessionen."
   ],
   "c082cbc934614b37": "Schemalagda automatiseringar och händelseinkorg",
-  "f39954487b397d1f": "Öppna Automatisering"
+  "f39954487b397d1f": "Öppna Automatisering",
+  "66ed2216342365ea": ["Fler åtgärder för ", ["title"]],
+  "bd210ccc92e13d37": "Fler artefaktåtgärder",
+  "28ab6f7db334146b": "Manuell",
+  "0ae9a0095329e54f": "Inaktiv",
+  "b5f7bd4fdd357587": "Schemalagd",
+  "45ef5e06a7bdf0f6": "Köad",
+  "b95de944a7aa476c": "Körs",
+  "cc22ddb488f45621": "Slutförd",
+  "100a97cfb69bb473": "Misslyckades",
+  "56c86a7c61ad72f4": "Återställd",
+  "6e2c2727289cfe60": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " fil konsoliderad"],
+        "other": [["count"], " filer konsoliderade"]
+      }
+    ]
+  ]
 }

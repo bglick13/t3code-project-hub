@@ -23430,8 +23430,6 @@
   "a9e6eb30cbadf291": "Artifact content",
   "bbb056dfb2f5537f": "Artifacts",
   "a08c0c9cd0c333e8": "Größe der Artifact-Liste ändern",
-  "b4cd5b186b95c680": ["Artefakt ", ["title"], " wiederherstellen"],
-  "0a82bc5f0a61aae0": ["Artefakt ", ["title"], " archivieren"],
   "f0e44105e5559672": "Erweiterte Ansicht verlassen",
   "0ac2c6b2b85d22a9": "Erweiterte Ansicht verlassen (Esc)",
   "f253888c3d220d79": "Artifact version",
@@ -25742,5 +25740,25 @@
     "."
   ],
   "c082cbc934614b37": "Geplante Automatisierungen & Ereignis-Posteingang",
-  "f39954487b397d1f": "Automatisierung öffnen"
+  "f39954487b397d1f": "Automatisierung öffnen",
+  "66ed2216342365ea": ["Weitere Aktionen für ", ["title"]],
+  "bd210ccc92e13d37": "Weitere Artefakt-Aktionen",
+  "28ab6f7db334146b": "Manuell",
+  "0ae9a0095329e54f": "Inaktiv",
+  "b5f7bd4fdd357587": "Geplant",
+  "45ef5e06a7bdf0f6": "In Warteschlange",
+  "b95de944a7aa476c": "Läuft",
+  "cc22ddb488f45621": "Abgeschlossen",
+  "100a97cfb69bb473": "Fehlgeschlagen",
+  "56c86a7c61ad72f4": "Rückgängig gemacht",
+  "6e2c2727289cfe60": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Datei konsolidiert"],
+        "other": [["count"], " Dateien konsolidiert"]
+      }
+    ]
+  ]
 }
