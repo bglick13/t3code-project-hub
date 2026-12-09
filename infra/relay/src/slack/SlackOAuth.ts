@@ -1439,11 +1439,14 @@ const SANDBOXED_HTML_HEADERS = {
   "referrer-policy": "no-referrer",
 } as const;
 
-// Chromium enforces form-action across 302 redirects from POST /v1/slack/oauth/authorize to Slack.
+// Chromium enforces form-action across 302 redirects to slack.com and workspace subdomains.
+// Referrer-Policy must be same-origin (not no-referrer): the Fetch spec sends Origin: null
+// on form POSTs from no-referrer pages, which fails isSameOriginPost().
 const CONFIRMATION_HTML_HEADERS = {
   ...SANDBOXED_HTML_HEADERS,
+  "referrer-policy": "same-origin",
   "content-security-policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://slack.com; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' https://slack.com https://*.slack.com; frame-ancestors 'none'",
 } as const;
 
 const CLEAR_CSRF_COOKIE_HEADER = `${SLACK_OAUTH_CSRF_COOKIE}=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0`;

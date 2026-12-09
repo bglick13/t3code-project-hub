@@ -164,8 +164,9 @@ describe("Slack HTTP boundary", () => {
           expect(confirmRes.status).toBe(200);
           expect(confirmRes.headers.get("set-cookie")).toBeNull();
           expect(confirmRes.headers.get("x-frame-options")).toBe("DENY");
+          expect(confirmRes.headers.get("referrer-policy")).toBe("same-origin");
           expect(confirmRes.headers.get("content-security-policy")).toContain(
-            "form-action 'self' https://slack.com",
+            "form-action 'self' https://slack.com https://*.slack.com",
           );
           expect(confirmRes.headers.get("content-security-policy")).toContain(
             "frame-ancestors 'none'",
