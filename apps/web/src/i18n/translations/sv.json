@@ -25257,7 +25257,6 @@
   "c681c6a03e8899d3": "Lägg till operatör",
   "d0dd0384ce558a0b": "Anslut en miljö för att konfigurera Project Hubs Slack-inställningar.",
   "e05682fd36bc217f": "Slack",
-  "d63da11ab5ca5a99": "Auktoriserade Slack-operatörer",
   "2c43128b48688a43": "Slack-aktiverade Project Hubs",
   "2c7b1bb4e90cff13": [
     "En engångslänkkod är aktiv · ",
@@ -25514,5 +25513,14 @@
         "other": [["count"], " filer konsoliderade"]
       }
     ]
-  ]
+  ],
+  "537844fa0202bdd3": "Miljöadministratörer (alla Hubbar)",
+  "1def48c0508a42b4": "Projektmedarbetare (endast chatt)",
+  "706a0f629bcd96c3": "I 1-klicksläge kan medarbetare chatta i Slack-trådar som du startar för den här Hubben (och var som helst i egenvärdad Socket Mode).",
+  "df229218eeaa2ce5": ["Ta bort medarbetare ", ["userId"], " från ", ["project"]],
+  "fbf4382f3e7c8caa": ["Slack-användar-ID för medarbetare i ", ["project"]],
+  "7f879e9053679146": "Namn (valfritt)",
+  "831f1d32bfeae805": ["Medarbetarens namn för ", ["project"]],
+  "c821d7fbfff789b9": "Det gick inte att lägga till projektmedarbetare",
+  "0883b647f8e5e208": "Det gick inte att ta bort projektmedarbetare"
 }

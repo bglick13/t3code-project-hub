@@ -25429,7 +25429,6 @@
   "c681c6a03e8899d3": "Adicionar operador",
   "d0dd0384ce558a0b": "Conecte um ambiente para configurar as opções do Slack do Project Hub.",
   "e05682fd36bc217f": "Slack",
-  "d63da11ab5ca5a99": "Operadores do Slack autorizados",
   "2c43128b48688a43": "Project Hubs habilitados para Slack",
   "2c7b1bb4e90cff13": [
     "Um código de vinculação de uso único está ativo · ",
@@ -25686,5 +25685,14 @@
         "other": [["count"], " arquivos consolidados"]
       }
     ]
-  ]
+  ],
+  "537844fa0202bdd3": "Administradores do ambiente (todos os Hubs)",
+  "1def48c0508a42b4": "Colaboradores do projeto (somente chat)",
+  "706a0f629bcd96c3": "No modo 1-clique, os colaboradores podem conversar nos tópicos do Slack que você iniciar para este Hub (e em qualquer lugar no Socket Mode auto-hospedado).",
+  "df229218eeaa2ce5": ["Remover colaborador ", ["userId"], " de ", ["project"]],
+  "fbf4382f3e7c8caa": ["ID de usuário do Slack do colaborador para ", ["project"]],
+  "7f879e9053679146": "Nome (opcional)",
+  "831f1d32bfeae805": ["Nome do colaborador para ", ["project"]],
+  "c821d7fbfff789b9": "Não foi possível adicionar o colaborador do projeto",
+  "0883b647f8e5e208": "Não foi possível remover o colaborador do projeto"
 }

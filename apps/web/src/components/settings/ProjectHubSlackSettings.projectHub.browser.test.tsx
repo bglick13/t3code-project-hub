@@ -1,0 +1,261 @@
+import { EnvironmentId, ProjectId, type ProjectHubSlackStatus } from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import "~/index.css";
+import { render } from "../../../test/render";
+import { ProjectHubSlackSettings } from "./ProjectHubSlackSettings";
+
+const envId = EnvironmentId.make("env-local");
+const projectAlpha = ProjectId.make("project-alpha");
+const projectBeta = ProjectId.make("project-beta");
+
+const state = vi.hoisted(() => ({
+  status: null as ProjectHubSlackStatus | null,
+  calls: [] as Array<{ readonly name: string; readonly input: unknown }>,
+  runners: new Map<string, (payload: { readonly input: unknown }) => Promise<unknown>>(),
+}));
+
+vi.mock(import("../../localApi"), async (original) => ({
+  ...(await original()),
+  ensureLocalApi: (() => ({
+    shell: {
+      openExternal: async () => undefined,
+    },
+  })) as never,
+}));
+
+vi.mock(import("./SettingsScopeContext"), async (original) => ({
+  ...(await original()),
+  useSettingsScope: (() => ({
+    environment: { environmentId: envId, label: "Local" },
+    connectedEnvironments: [{ environmentId: envId }],
+    environments: [{ environmentId: envId }],
+    search: {},
+    scope: { kind: "environment", label: "Local" },
+    singleEnvironment: true,
+    groups: [],
+    selectScope: () => undefined,
+  })) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const mockPermAtom = { __slackPermsMockPermAtom: true } as never;
+  const stubCmd = <T extends object>(cmd: T, name: string): T => ({
+    ...cmd,
+    __slackPermsMockName: name,
+    permissionAtom: () => mockPermAtom,
+  });
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      projectHubSlackGetStatus: stubCmd(
+        actual.serverEnvironment.projectHubSlackGetStatus,
+        "getStatus",
+      ),
+      projectHubSlackStartOAuth: stubCmd(
+        actual.serverEnvironment.projectHubSlackStartOAuth,
+        "startOAuth",
+      ),
+      projectHubSlackConnect: stubCmd(actual.serverEnvironment.projectHubSlackConnect, "connect"),
+      projectHubSlackDisconnect: stubCmd(
+        actual.serverEnvironment.projectHubSlackDisconnect,
+        "disconnect",
+      ),
+      projectHubSlackCreateLinkCode: stubCmd(
+        actual.serverEnvironment.projectHubSlackCreateLinkCode,
+        "createLinkCode",
+      ),
+      projectHubSlackUpdateUsers: stubCmd(
+        actual.serverEnvironment.projectHubSlackUpdateUsers,
+        "updateUsers",
+      ),
+      projectHubSlackUpdateHub: stubCmd(
+        actual.serverEnvironment.projectHubSlackUpdateHub,
+        "updateHub",
+      ),
+    },
+  };
+});
+
+vi.mock(import("@effect/atom-react"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useAtomValue: ((atom: unknown) =>
+      atom !== null && typeof atom === "object" && "__slackPermsMockPermAtom" in atom
+        ? true
+        : actual.useAtomValue(atom as never)) as typeof actual.useAtomValue,
+  };
+});
+
+vi.mock(import("../../state/use-atom-command"), async (original) => ({
+  ...(await original()),
+  useAtomCommand: ((command: { readonly __slackPermsMockName?: string }) => {
+    const name = command.__slackPermsMockName ?? "unknown";
+    if (!state.runners.has(name)) {
+      state.runners.set(name, async (payload: { readonly input: unknown }) => {
+        state.calls.push({ name, input: payload.input });
+        if (name === "updateUsers") {
+          const input = payload.input as {
+            readonly action: "add" | "remove";
+            readonly userId: string;
+            readonly displayName?: string;
+            readonly projectId?: ProjectId;
+          };
+          if (input.projectId !== undefined) {
+            state.status = {
+              ...state.status!,
+              hubs: state.status!.hubs.map((hub) => {
+                if (hub.projectId !== input.projectId) return hub;
+                if (input.action === "add") {
+                  const nextUser = {
+                    userId: input.userId.trim().toUpperCase(),
+                    displayName: input.displayName?.trim() || input.userId.trim().toUpperCase(),
+                    role: "chat" as const,
+                    addedBy: "settings",
+                    addedAt: "2026-12-09T16:30:00.000Z",
+                  };
+                  return {
+                    ...hub,
+                    users: [...hub.users.filter((u) => u.userId !== nextUser.userId), nextUser],
+                  };
+                }
+                return {
+                  ...hub,
+                  users: hub.users.filter((u) => u.userId !== input.userId),
+                };
+              }),
+            };
+          }
+        }
+        return { _tag: "Success", value: state.status };
+      });
+    }
+    return state.runners.get(name)!;
+  }) as never,
+}));
+
+describe("ProjectHubSlackSettings per-Hub collaborators", () => {
+  it("labels Environment admins (all Hubs) and manages per-Hub chat-only collaborators inline", async () => {
+    state.calls = [];
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 1,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-09T16:00:00.000Z",
+      users: [
+        {
+          userId: "U05BEN",
+          displayName: "Ben",
+          addedBy: "slack_oauth",
+          addedAt: "2026-12-09T16:00:00.000Z",
+        },
+      ],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+          users: [
+            {
+              userId: "U02BOB",
+              displayName: "Bob",
+              role: "chat",
+              addedBy: "settings",
+              addedAt: "2026-12-09T16:10:00.000Z",
+            },
+          ],
+        },
+        {
+          projectId: projectBeta,
+          projectTitle: "Beta Hub",
+          hubEnabled: true,
+          enabled: false,
+          handle: "beta",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+          users: [],
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // Top-level section is labeled Environment admins (all Hubs).
+    await expect.element(screen.getByText("Environment admins (all Hubs)")).toBeVisible();
+
+    // Enabled Hub shows flat hairline collaborators subsection; disabled Hub does not.
+    const alphaSection = screen.container.querySelector<HTMLElement>(
+      `[data-slack-hub-collaborators="${projectAlpha}"]`,
+    );
+    expect(alphaSection).not.toBeNull();
+    expect(alphaSection?.querySelector("div.rounded-lg.border")).toBeNull();
+    expect(
+      screen.container.querySelector(`[data-slack-hub-collaborators="${projectBeta}"]`),
+    ).toBeNull();
+
+    await expect.element(screen.getByText("Project collaborators (chat only)")).toBeVisible();
+    await expect.element(screen.getByText("Bob")).toBeVisible();
+    await expect.element(screen.getByText("U02BOB")).toBeVisible();
+
+    // Add a collaborator to Alpha Hub via inline inputs.
+    await userEvent.type(
+      screen.getByLabelText("Collaborator Slack User ID for Alpha Hub"),
+      "U03CAROL",
+    );
+    await userEvent.type(screen.getByLabelText("Collaborator name for Alpha Hub"), "Carol");
+    await screen.getByRole("button", { name: "Add", exact: true }).click();
+
+    await expect.element(screen.getByText("Carol")).toBeVisible();
+    expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
+      projectId: projectAlpha,
+      action: "add",
+      userId: "U03CAROL",
+      displayName: "Carol",
+    });
+
+    // Inputs clear after successful add.
+    await expect
+      .element(screen.getByLabelText("Collaborator Slack User ID for Alpha Hub"))
+      .toHaveValue("");
+    await expect.element(screen.getByLabelText("Collaborator name for Alpha Hub")).toHaveValue("");
+
+    // Remove Bob from Alpha Hub.
+    await screen.getByRole("button", { name: "Remove collaborator U02BOB from Alpha Hub" }).click();
+    expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
+      projectId: projectAlpha,
+      action: "remove",
+      userId: "U02BOB",
+    });
+    expect(screen.container.querySelector('[data-slack-hub-collaborator-id="U02BOB"]')).toBeNull();
+    expect(
+      screen.container.querySelector('[data-slack-hub-collaborator-id="U03CAROL"]'),
+    ).not.toBeNull();
+  });
+});

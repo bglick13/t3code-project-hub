@@ -1209,6 +1209,34 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(25)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_slack_hub_users (
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            team_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
+            display_name TEXT NOT NULL DEFAULT '',
+            role TEXT NOT NULL DEFAULT 'chat',
+            added_by TEXT NOT NULL DEFAULT '',
+            added_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, team_id, user_id)
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_slack_hub_users_team_user
+            ON hub_slack_hub_users(team_id, user_id)
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (25, '025_SlackHubUsers', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

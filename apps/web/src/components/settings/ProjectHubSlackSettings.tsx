@@ -114,14 +114,22 @@ function derivePrimarySlackCardView(status: ProjectHubSlackStatus | null): Prima
 function HubSlackConfigRow({
   hub,
   hasTagCollision,
+  slackConnected,
   canEdit,
+  canManageUsers,
   saving,
+  busyAction,
   onSave,
+  onAddCollaborator,
+  onRemoveCollaborator,
 }: {
   readonly hub: ProjectHubSlackHubConfig;
   readonly hasTagCollision: boolean;
+  readonly slackConnected: boolean;
   readonly canEdit: boolean;
+  readonly canManageUsers: boolean;
   readonly saving: boolean;
+  readonly busyAction: string | null;
   readonly onSave: (input: {
     readonly projectId: ProjectHubSlackHubConfig["projectId"];
     readonly enabled: boolean;
@@ -129,6 +137,15 @@ function HubSlackConfigRow({
     readonly homeChannelId: string | null;
     readonly mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode;
   }) => Promise<void>;
+  readonly onAddCollaborator: (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly userId: string;
+    readonly displayName: string;
+  }) => Promise<boolean>;
+  readonly onRemoveCollaborator: (
+    projectId: ProjectHubSlackHubConfig["projectId"],
+    userId: string,
+  ) => Promise<void>;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -141,6 +158,8 @@ function HubSlackConfigRow({
   const [mirrorOutboxMode, setMirrorOutboxMode] = useState<ProjectHubSlackMirrorOutboxMode>(
     hub.mirrorOutboxMode,
   );
+  const [collaboratorUserId, setCollaboratorUserId] = useState("");
+  const [collaboratorDisplayName, setCollaboratorDisplayName] = useState("");
 
   const incomingSignature = `${hub.enabled}:${hub.handle ?? ""}:${hub.homeChannelId ?? ""}:${hub.mirrorOutboxMode}`;
   if (syncedSignature !== incomingSignature) {
@@ -268,6 +287,93 @@ function HubSlackConfigRow({
           <T>Save</T>
         </Button>
       </div>
+
+      {slackConnected && hub.enabled ? (
+        <div
+          data-slack-hub-collaborators={hub.projectId}
+          className="flex flex-col gap-2 border-t border-border/70 pt-3"
+        >
+          <div className="flex flex-col gap-0.5">
+            <span className="text-xs font-medium text-foreground">
+              <T>Project collaborators (chat only)</T>
+            </span>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                In 1-click mode, collaborators can chat inside Slack threads you start for this Hub
+                (and anywhere in self-hosted Socket Mode).
+              </T>
+            </p>
+          </div>
+
+          {hub.users.length > 0 ? (
+            <div className="divide-y divide-border/50">
+              {hub.users.map((user) => (
+                <div
+                  key={user.userId}
+                  data-slack-hub-collaborator-id={user.userId}
+                  data-slack-hub-project-id={hub.projectId}
+                  className="flex items-center justify-between gap-2 py-1.5 text-sm"
+                >
+                  <div className="flex min-w-0 flex-wrap items-baseline gap-2">
+                    <span className="truncate font-medium text-foreground">
+                      {user.displayName || user.userId}
+                    </span>
+                    <span className="font-mono text-xs text-muted-foreground">{user.userId}</span>
+                  </div>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost-muted"
+                    disabled={!canManageUsers || busyAction !== null}
+                    aria-label={gt`Remove collaborator ${{ userId: user.userId }} from ${{ project: hub.projectTitle }}`}
+                    onClick={() => void onRemoveCollaborator(hub.projectId, user.userId)}
+                  >
+                    <Trash2Icon className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+            <Input
+              size="sm"
+              value={collaboratorUserId}
+              disabled={!canManageUsers || busyAction !== null}
+              placeholder={gt`Slack User ID (e.g. U0123456789)`}
+              aria-label={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
+              onChange={(event) => setCollaboratorUserId(event.currentTarget.value)}
+            />
+            <Input
+              size="sm"
+              value={collaboratorDisplayName}
+              disabled={!canManageUsers || busyAction !== null}
+              placeholder={gt`Name (optional)`}
+              aria-label={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
+              onChange={(event) => setCollaboratorDisplayName(event.currentTarget.value)}
+            />
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={
+                !canManageUsers || collaboratorUserId.trim().length === 0 || busyAction !== null
+              }
+              onClick={async () => {
+                const ok = await onAddCollaborator({
+                  projectId: hub.projectId,
+                  userId: collaboratorUserId.trim(),
+                  displayName: collaboratorDisplayName.trim(),
+                });
+                if (ok) {
+                  setCollaboratorUserId("");
+                  setCollaboratorDisplayName("");
+                }
+              }}
+            >
+              <T>Add</T>
+            </Button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -632,6 +738,56 @@ function ProjectHubSlackEnvironmentPanel({
     }
   };
 
+  const handleAddHubCollaborator = async (input: {
+    readonly projectId: ProjectHubSlackHubConfig["projectId"];
+    readonly userId: string;
+    readonly displayName: string;
+  }): Promise<boolean> => {
+    const trimmedId = input.userId.trim();
+    if (trimmedId.length === 0) return false;
+    setBusyAction(`add-hub-user:${input.projectId}`);
+    setActionError(null);
+    const trimmedName = input.displayName.trim();
+    const result = await runUpdateUsers({
+      environmentId,
+      input: {
+        projectId: input.projectId,
+        action: "add",
+        userId: trimmedId,
+        ...(trimmedName.length > 0 ? { displayName: trimmedName } : {}),
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      applyStatus(result.value);
+      return true;
+    }
+    reportError(gt`Could not add project collaborator`, squashAtomCommandFailure(result));
+    return false;
+  };
+
+  const handleRemoveHubCollaborator = async (
+    projectId: ProjectHubSlackHubConfig["projectId"],
+    userId: string,
+  ) => {
+    setBusyAction(`remove-hub-user:${projectId}:${userId}`);
+    setActionError(null);
+    const result = await runUpdateUsers({
+      environmentId,
+      input: {
+        projectId,
+        action: "remove",
+        userId,
+      },
+    });
+    setBusyAction(null);
+    if (result._tag === "Success") {
+      applyStatus(result.value);
+    } else {
+      reportError(gt`Could not remove project collaborator`, squashAtomCommandFailure(result));
+    }
+  };
+
   const handleSaveHub = async (input: {
     readonly projectId: ProjectHubSlackHubConfig["projectId"];
     readonly enabled: boolean;
@@ -695,6 +851,9 @@ function ProjectHubSlackEnvironmentPanel({
     loadError === null &&
     status.connectionState === "connected" &&
     !isRelayOffline;
+  const slackConnected = Boolean(
+    status?.configured && status.enabled && status.connectionState === "connected",
+  );
   const defaultAdvancedOpen =
     status !== null &&
     (!status.relayAvailable || (status.configured && status.transportMode === "socket_mode"));
@@ -1395,9 +1554,14 @@ function ProjectHubSlackEnvironmentPanel({
                 key={hub.projectId}
                 hub={hub}
                 hasTagCollision={hasTagCollision}
+                slackConnected={slackConnected}
                 canEdit={canUpdateHub}
+                canManageUsers={canManageUsers}
                 saving={busyAction === `hub:${hub.projectId}`}
+                busyAction={busyAction}
                 onSave={handleSaveHub}
+                onAddCollaborator={handleAddHubCollaborator}
+                onRemoveCollaborator={handleRemoveHubCollaborator}
               />
             );
           })

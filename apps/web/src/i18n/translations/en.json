@@ -25122,7 +25122,6 @@
   "c681c6a03e8899d3": "Add operator",
   "d0dd0384ce558a0b": "Connect an environment to configure Project Hub Slack settings.",
   "e05682fd36bc217f": "Slack",
-  "d63da11ab5ca5a99": "Authorized Slack operators",
   "2c43128b48688a43": "Slack-enabled Project Hubs",
   "2c7b1bb4e90cff13": [
     "A single-use link code is active ·",
@@ -25380,5 +25379,14 @@
         "other": [["count"], " files consolidated"]
       }
     ]
-  ]
+  ],
+  "537844fa0202bdd3": "Environment admins (all Hubs)",
+  "1def48c0508a42b4": "Project collaborators (chat only)",
+  "706a0f629bcd96c3": "In 1-click mode, collaborators can chat inside Slack threads you start for this Hub (and anywhere in self-hosted Socket Mode).",
+  "df229218eeaa2ce5": ["Remove collaborator ", ["userId"], " from ", ["project"]],
+  "fbf4382f3e7c8caa": ["Collaborator Slack User ID for ", ["project"]],
+  "7f879e9053679146": "Name (optional)",
+  "831f1d32bfeae805": ["Collaborator name for ", ["project"]],
+  "c821d7fbfff789b9": "Could not add project collaborator",
+  "0883b647f8e5e208": "Could not remove project collaborator"
 }

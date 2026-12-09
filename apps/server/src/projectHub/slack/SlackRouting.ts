@@ -180,6 +180,10 @@ function stripLeadingBotMention(
   return { stripped, mentionedBot };
 }
 
+export function mentionsSlackBot(rawText: string, botUserId: string): boolean {
+  return stripLeadingBotMention(rawText, botUserId).mentionedBot;
+}
+
 /**
  * Inside a bound channel thread, a message directed at another human (`<@U_OTHER> ...`) that does
  * not mention the bot is treated as human-to-human side-chatter and ignored.

@@ -41,6 +41,7 @@ const baseStatus = (overrides?: Partial<ProjectHubSlackStatus>): ProjectHubSlack
       handle: null,
       homeChannelId: null,
       mirrorOutboxMode: "correlated_only",
+      users: [],
     },
   ],
   pendingLinkCode: null,
@@ -223,6 +224,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
                 handle: patch.handle ?? null,
                 homeChannelId: patch.homeChannelId ?? null,
                 mirrorOutboxMode: patch.mirrorOutboxMode ?? "correlated_only",
+                users: state.status?.hubs[0]?.users ?? [],
               },
             ],
           };
@@ -382,6 +384,7 @@ describe("ProjectHubSlackSettings", () => {
       handle,
       homeChannelId: null,
       mirrorOutboxMode: "correlated_only" as const,
+      users: [],
     });
     setup(
       baseStatus({
