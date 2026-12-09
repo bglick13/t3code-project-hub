@@ -12,6 +12,20 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261209.34 — 2026-12-09
+
+Rich agent-specified push notification and Live Activity summaries across iOS, Android, and Relay, plus per-Hub chat-only Slack collaborators with explicit Coordinator sender attribution.
+
+### New
+
+- **Agent-specified notification & Live Activity summaries (`t3_thread_notify`)**: Agents can now set a concise custom summary for their active run so push notifications, iOS Live Activities, Home/Lock Screen widgets, and Android ongoing notifications explain what actually happened instead of showing only `Done`. When an agent finishes without setting a custom summary, B3 automatically extracts a clean, secret-scrubbed one-line summary from its final reply.
+- **Per-Hub Slack collaborators (chat-only default)**: Invite teammates to chat with a specific Project Hub under **Settings → Project Hub → Slack** without granting access to your other Hubs, channel defaults, or Outbox approval buttons. Collaborators can jump into Slack threads you start in 1-click mode (or anywhere in self-hosted Socket Mode) and can be inspected or removed even while Slack is disconnected.
+
+### Improved
+
+- **Coordinator sender attribution in Slack**: Inbound Slack messages delivered to a Project Coordinator now explicitly identify whether the sender is an environment admin or a chat-only project collaborator (with sanitized display names and indented multiline bodies), so Coordinators know when to escalate owner-level decisions via Outbox.
+- **Coordinator Outbox notification details**: Non-option Coordinator Outbox alerts now surface a clipped summary of the message body alongside the title while preserving silent idle turns and one-tap approval buttons.
+
 ## v0.1.15-nightly.20261209.33 — 2026-12-09
 
 Synced with upstream T3 Code v0.1.15+ (1,783 upstream commits) and a comprehensive Desktop & Mobile Project Hub UI declutter — calmer hierarchy, plain-language copy, flattened cards, and ~195px reclaimed on iPhone Board.
