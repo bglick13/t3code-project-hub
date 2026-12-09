@@ -25388,5 +25388,6 @@
   "7f879e9053679146": "Name (optional)",
   "831f1d32bfeae805": ["Collaborator name for ", ["project"]],
   "c821d7fbfff789b9": "Could not add project collaborator",
-  "0883b647f8e5e208": "Could not remove project collaborator"
+  "0883b647f8e5e208": "Could not remove project collaborator",
+  "e68673c3aa8441bf": "Update this environment to manage project collaborators."
 }

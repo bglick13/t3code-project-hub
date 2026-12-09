@@ -114,7 +114,7 @@ function derivePrimarySlackCardView(status: ProjectHubSlackStatus | null): Prima
 function HubSlackConfigRow({
   hub,
   hasTagCollision,
-  slackConnected,
+  hasWorkspace,
   canEdit,
   canManageUsers,
   saving,
@@ -125,7 +125,7 @@ function HubSlackConfigRow({
 }: {
   readonly hub: ProjectHubSlackHubConfig;
   readonly hasTagCollision: boolean;
-  readonly slackConnected: boolean;
+  readonly hasWorkspace: boolean;
   readonly canEdit: boolean;
   readonly canManageUsers: boolean;
   readonly saving: boolean;
@@ -273,7 +273,7 @@ function HubSlackConfigRow({
         <Button
           size="sm"
           variant={isDirty ? "default" : "outline"}
-          disabled={!canEdit || saving || !isDirty}
+          disabled={!canEdit || saving || busyAction !== null || !isDirty}
           onClick={() =>
             void onSave({
               projectId: hub.projectId,
@@ -288,7 +288,21 @@ function HubSlackConfigRow({
         </Button>
       </div>
 
-      {slackConnected && hub.enabled ? (
+      {hasWorkspace && hub.users === undefined && hub.enabled ? (
+        <div
+          data-slack-hub-collaborators={hub.projectId}
+          className="flex flex-col gap-1 border-t border-border/70 pt-3"
+        >
+          <span className="text-xs font-medium text-foreground">
+            <T>Project collaborators (chat only)</T>
+          </span>
+          <p className="text-xs text-muted-foreground">
+            <T>Update this environment to manage project collaborators.</T>
+          </p>
+        </div>
+      ) : null}
+
+      {hasWorkspace && hub.users !== undefined && (hub.enabled || hub.users.length > 0) ? (
         <div
           data-slack-hub-collaborators={hub.projectId}
           className="flex flex-col gap-2 border-t border-border/70 pt-3"
@@ -334,44 +348,46 @@ function HubSlackConfigRow({
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
-            <Input
-              size="sm"
-              value={collaboratorUserId}
-              disabled={!canManageUsers || busyAction !== null}
-              placeholder={gt`Slack User ID (e.g. U0123456789)`}
-              aria-label={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
-              onChange={(event) => setCollaboratorUserId(event.currentTarget.value)}
-            />
-            <Input
-              size="sm"
-              value={collaboratorDisplayName}
-              disabled={!canManageUsers || busyAction !== null}
-              placeholder={gt`Name (optional)`}
-              aria-label={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
-              onChange={(event) => setCollaboratorDisplayName(event.currentTarget.value)}
-            />
-            <Button
-              size="sm"
-              variant="outline"
-              disabled={
-                !canManageUsers || collaboratorUserId.trim().length === 0 || busyAction !== null
-              }
-              onClick={async () => {
-                const ok = await onAddCollaborator({
-                  projectId: hub.projectId,
-                  userId: collaboratorUserId.trim(),
-                  displayName: collaboratorDisplayName.trim(),
-                });
-                if (ok) {
-                  setCollaboratorUserId("");
-                  setCollaboratorDisplayName("");
+          {hub.enabled ? (
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]">
+              <Input
+                size="sm"
+                value={collaboratorUserId}
+                disabled={!canManageUsers || busyAction !== null}
+                placeholder={gt`Slack User ID (e.g. U0123456789)`}
+                aria-label={gt`Collaborator Slack User ID for ${{ project: hub.projectTitle }}`}
+                onChange={(event) => setCollaboratorUserId(event.currentTarget.value)}
+              />
+              <Input
+                size="sm"
+                value={collaboratorDisplayName}
+                disabled={!canManageUsers || busyAction !== null}
+                placeholder={gt`Name (optional)`}
+                aria-label={gt`Collaborator name for ${{ project: hub.projectTitle }}`}
+                onChange={(event) => setCollaboratorDisplayName(event.currentTarget.value)}
+              />
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={
+                  !canManageUsers || collaboratorUserId.trim().length === 0 || busyAction !== null
                 }
-              }}
-            >
-              <T>Add</T>
-            </Button>
-          </div>
+                onClick={async () => {
+                  const ok = await onAddCollaborator({
+                    projectId: hub.projectId,
+                    userId: collaboratorUserId.trim(),
+                    displayName: collaboratorDisplayName.trim(),
+                  });
+                  if (ok) {
+                    setCollaboratorUserId("");
+                    setCollaboratorDisplayName("");
+                  }
+                }}
+              >
+                <T>Add</T>
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
@@ -752,7 +768,7 @@ function ProjectHubSlackEnvironmentPanel({
       environmentId,
       input: {
         projectId: input.projectId,
-        action: "add",
+        action: "add_hub_collaborator",
         userId: trimmedId,
         ...(trimmedName.length > 0 ? { displayName: trimmedName } : {}),
       },
@@ -776,7 +792,7 @@ function ProjectHubSlackEnvironmentPanel({
       environmentId,
       input: {
         projectId,
-        action: "remove",
+        action: "remove_hub_collaborator",
         userId,
       },
     });
@@ -851,9 +867,7 @@ function ProjectHubSlackEnvironmentPanel({
     loadError === null &&
     status.connectionState === "connected" &&
     !isRelayOffline;
-  const slackConnected = Boolean(
-    status?.configured && status.enabled && status.connectionState === "connected",
-  );
+  const hasWorkspace = Boolean(status?.configured || status?.teamId);
   const defaultAdvancedOpen =
     status !== null &&
     (!status.relayAvailable || (status.configured && status.transportMode === "socket_mode"));
@@ -1554,7 +1568,7 @@ function ProjectHubSlackEnvironmentPanel({
                 key={hub.projectId}
                 hub={hub}
                 hasTagCollision={hasTagCollision}
-                slackConnected={slackConnected}
+                hasWorkspace={hasWorkspace}
                 canEdit={canUpdateHub}
                 canManageUsers={canManageUsers}
                 saving={busyAction === `hub:${hub.projectId}`}

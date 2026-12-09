@@ -10,6 +10,7 @@ import type {
   ProjectHubSlackStartOAuthResult,
   ProjectHubSlackStatus,
   ProjectHubSlackTransportMode,
+  ProjectHubSlackUpdateUsersInput,
   ProjectHubSlackUser,
   ProjectId,
 } from "@t3tools/contracts";
@@ -338,13 +339,9 @@ export class ProjectHubSlackService extends Context.Service<
       ProjectHubSlackCreateLinkCodeResult,
       ProjectHubSlackServiceError
     >;
-    readonly updateUsers: (input: {
-      readonly action: "add" | "remove";
-      readonly userId: string;
-      readonly displayName?: string | undefined;
-      readonly projectId?: ProjectId | undefined;
-      readonly role?: ProjectHubSlackHubUserRole | undefined;
-    }) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
+    readonly updateUsers: (
+      input: ProjectHubSlackUpdateUsersInput,
+    ) => Effect.Effect<ProjectHubSlackStatus, ProjectHubSlackServiceError>;
     readonly updateHub: (input: {
       readonly projectId: ProjectId;
       readonly enabled?: boolean | undefined;
@@ -1372,15 +1369,11 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (senderAccess === null) {
-      // Fail-closed: unauthorized users may ONLY attempt a DM `link <code>` handshake.
-      if (!event.isDm) {
-        return { outcome: "ignored_unauthorized" };
-      }
-      const candidateCode = parseLinkCommand(event.rawText, workspace.bot_user_id);
-      if (candidateCode === null) {
-        return { outcome: "ignored_unauthorized" };
-      }
+    const dmLinkCode =
+      event.isDm && senderAccess?.scope !== "environment"
+        ? parseLinkCommand(event.rawText, workspace.bot_user_id)
+        : null;
+    if (dmLinkCode !== null) {
       const nowMs = yield* nowEpochMs;
       const recentAttempts = pruneWindow(
         linkRateWindows.get(event.userId) ?? [],
@@ -1406,7 +1399,7 @@ const make = Effect.gen(function* () {
         }
         return { outcome: "link_failed", reason: "expired_or_missing" };
       }
-      if (!constantTimeCodeEquals(pending.code, candidateCode)) {
+      if (!constantTimeCodeEquals(pending.code, dmLinkCode)) {
         const nextRemaining = Math.max(0, pending.remainingAttempts - 1);
         yield* Ref.set(
           pendingLinkCodeRef,
@@ -1441,6 +1434,10 @@ const make = Effect.gen(function* () {
         );
       }
       return { outcome: "enrolled_user", userId: event.userId };
+    }
+
+    if (senderAccess === null) {
+      return { outcome: "ignored_unauthorized" };
     }
 
     // Inside a bound channel thread, ignore human-to-human side-chatter starting with `<@U_OTHER>`
@@ -1816,14 +1813,19 @@ const make = Effect.gen(function* () {
 
     // Routed to a concrete Project Hub: optionally fetch bounded surrounding Slack context
     // on top-level channel mentions, first mentions in an existing thread, or cross-hub mentions.
+    // Per-Hub collaborators never pull unscoped channel history or threads bound to unauthorized Hubs.
     const contextSource: "channel" | "thread" | null =
       event.isDm || botToken === null
         ? null
         : event.threadTs === event.ts
-          ? "channel"
-          : boundProjectId === null || decision.projectId !== boundProjectId
-            ? "thread"
-            : null;
+          ? senderAccess.scope === "hubs"
+            ? null
+            : "channel"
+          : isUnauthorizedBoundThread
+            ? null
+            : boundProjectId === null || decision.projectId !== boundProjectId
+              ? "thread"
+              : null;
     const recentContext =
       contextSource !== null && botToken !== null
         ? yield* fetchRecentSlackContext({
@@ -3421,6 +3423,26 @@ const make = Effect.gen(function* () {
   const updateUsers: ProjectHubSlackService["Service"]["updateUsers"] = Effect.fn(
     "ProjectHubSlackService.updateUsers",
   )(function* (input) {
+    const isCollaboratorAction =
+      input.action === "add_hub_collaborator" || input.action === "remove_hub_collaborator";
+    const maybeExtraProjectId = (input as { readonly projectId?: unknown }).projectId;
+    if (!isCollaboratorAction && maybeExtraProjectId !== undefined) {
+      return yield* new ProjectHubValidationError({
+        field: "projectId",
+        reason: "projectId is only allowed for hub collaborator actions.",
+      });
+    }
+    const targetProjectId = isCollaboratorAction ? input.projectId : undefined;
+    if (
+      isCollaboratorAction &&
+      (typeof targetProjectId !== "string" || targetProjectId.trim().length === 0)
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "projectId",
+        reason: "projectId is required for hub collaborator actions.",
+      });
+    }
+
     const workspace = yield* readWorkspaceRow();
     if (workspace === null) {
       return yield* new ProjectHubValidationError({
@@ -3435,79 +3457,107 @@ const make = Effect.gen(function* () {
         reason: "Slack user ID must look like 'U0123456789'.",
       });
     }
-    if (input.projectId !== undefined) {
-      const hubConfig = yield* configService.get(input.projectId);
+    if (targetProjectId !== undefined) {
+      const hubConfig = yield* configService.get(targetProjectId);
       if (hubConfig === null) {
         return yield* new ProjectHubNotFoundError({
           entity: "ProjectHub",
-          id: input.projectId,
+          id: targetProjectId,
         });
       }
     }
-    if (input.action === "add") {
-      const addedAt = yield* nowIso;
-      let resolvedDisplayName = (input.displayName ?? "").trim();
-      if (resolvedDisplayName.length === 0) {
-        const botToken = yield* readActiveOutboundAuth(workspace);
-        if (botToken !== null) {
-          const fetched = yield* slackClient.usersInfo({ botToken, user: normalizedUserId }).pipe(
-            Effect.map((info) => info.displayName.trim()),
-            Effect.timeoutOption(Duration.millis(USER_INFO_LOOKUP_TIMEOUT_MS)),
-            Effect.orElseSucceed(() => Option.none<string>()),
-          );
-          if (Option.isSome(fetched) && fetched.value.length > 0) {
-            resolvedDisplayName = scrubInlineSecrets(fetched.value);
-          }
+
+    const isAddAction = input.action === "add" || input.action === "add_hub_collaborator";
+    let resolvedDisplayName = isAddAction ? (input.displayName ?? "").trim() : "";
+    if (isAddAction && resolvedDisplayName.length === 0) {
+      // Keep best-effort Slack users.info outside socketControlMutex so network I/O does not block workspace transitions.
+      const botToken = yield* readActiveOutboundAuth(workspace);
+      if (botToken !== null) {
+        const fetched = yield* slackClient.usersInfo({ botToken, user: normalizedUserId }).pipe(
+          Effect.map((info) => info.displayName.trim()),
+          Effect.timeoutOption(Duration.millis(USER_INFO_LOOKUP_TIMEOUT_MS)),
+          Effect.orElseSucceed(() => Option.none<string>()),
+        );
+        if (Option.isSome(fetched) && fetched.value.length > 0) {
+          resolvedDisplayName = scrubInlineSecrets(fetched.value);
         }
       }
-      const displayName = resolvedDisplayName || normalizedUserId;
-      if (input.projectId !== undefined) {
-        const role = input.role ?? "chat";
-        yield* db.sql`
-          INSERT INTO hub_slack_hub_users (project_id, team_id, user_id, display_name, role, added_by, added_at)
-          VALUES (${input.projectId}, ${workspace.team_id}, ${normalizedUserId}, ${displayName}, ${role}, 'settings', ${addedAt})
-          ON CONFLICT(project_id, team_id, user_id) DO UPDATE SET
-            display_name = excluded.display_name,
-            role = excluded.role
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "slack.addHubUser", cause }),
-          ),
-        );
-      } else {
-        yield* db.sql`
-          INSERT INTO hub_slack_users (team_id, user_id, display_name, added_by, added_at)
-          VALUES (${workspace.team_id}, ${normalizedUserId}, ${displayName}, 'settings', ${addedAt})
-          ON CONFLICT(team_id, user_id) DO UPDATE SET
-            display_name = excluded.display_name
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "slack.addUser", cause }),
-          ),
-        );
-      }
-    } else if (input.projectId !== undefined) {
-      yield* db.sql`
-        DELETE FROM hub_slack_hub_users
-        WHERE project_id = ${input.projectId}
-          AND team_id = ${workspace.team_id}
-          AND user_id = ${normalizedUserId}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.removeHubUser", cause }),
-        ),
-      );
-    } else {
-      yield* db.sql`
-        DELETE FROM hub_slack_users
-        WHERE team_id = ${workspace.team_id}
-          AND user_id = ${normalizedUserId}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "slack.removeUser", cause }),
-        ),
-      );
     }
+
+    yield* socketControlMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const currentWorkspace = yield* readWorkspaceRow();
+        if (currentWorkspace === null || currentWorkspace.team_id !== workspace.team_id) {
+          return yield* new ProjectHubValidationError({
+            field: "workspace",
+            reason:
+              currentWorkspace === null
+                ? "Slack workspace was disconnected before the membership update completed."
+                : "Slack workspace changed before the membership update completed.",
+          });
+        }
+        if (targetProjectId !== undefined) {
+          const currentHubConfig = yield* configService.get(targetProjectId);
+          if (currentHubConfig === null) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectHub",
+              id: targetProjectId,
+            });
+          }
+        }
+        if (input.action === "add_hub_collaborator") {
+          const addedAt = yield* nowIso;
+          const displayName = resolvedDisplayName || normalizedUserId;
+          const role = input.role ?? "chat";
+          yield* db.sql`
+            INSERT INTO hub_slack_hub_users (project_id, team_id, user_id, display_name, role, added_by, added_at)
+            VALUES (${input.projectId}, ${currentWorkspace.team_id}, ${normalizedUserId}, ${displayName}, ${role}, 'settings', ${addedAt})
+            ON CONFLICT(project_id, team_id, user_id) DO UPDATE SET
+              display_name = excluded.display_name,
+              role = excluded.role
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.addHubUser", cause }),
+            ),
+          );
+        } else if (input.action === "remove_hub_collaborator") {
+          yield* db.sql`
+            DELETE FROM hub_slack_hub_users
+            WHERE project_id = ${input.projectId}
+              AND team_id = ${currentWorkspace.team_id}
+              AND user_id = ${normalizedUserId}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.removeHubUser", cause }),
+            ),
+          );
+        } else if (input.action === "add") {
+          const addedAt = yield* nowIso;
+          const displayName = resolvedDisplayName || normalizedUserId;
+          yield* db.sql`
+            INSERT INTO hub_slack_users (team_id, user_id, display_name, added_by, added_at)
+            VALUES (${currentWorkspace.team_id}, ${normalizedUserId}, ${displayName}, 'settings', ${addedAt})
+            ON CONFLICT(team_id, user_id) DO UPDATE SET
+              display_name = excluded.display_name
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.addUser", cause }),
+            ),
+          );
+        } else {
+          yield* db.sql`
+            DELETE FROM hub_slack_users
+            WHERE team_id = ${currentWorkspace.team_id}
+              AND user_id = ${normalizedUserId}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "slack.removeUser", cause }),
+            ),
+          );
+        }
+      }),
+    );
+
     return yield* getStatusInternal({ reconcileRelay: false });
   });
 

@@ -25522,5 +25522,6 @@
   "7f879e9053679146": "Namn (valfritt)",
   "831f1d32bfeae805": ["Medarbetarens namn för ", ["project"]],
   "c821d7fbfff789b9": "Det gick inte att lägga till projektmedarbetare",
-  "0883b647f8e5e208": "Det gick inte att ta bort projektmedarbetare"
+  "0883b647f8e5e208": "Det gick inte att ta bort projektmedarbetare",
+  "e68673c3aa8441bf": "Uppdatera den här miljön för att hantera projektmedarbetare."
 }

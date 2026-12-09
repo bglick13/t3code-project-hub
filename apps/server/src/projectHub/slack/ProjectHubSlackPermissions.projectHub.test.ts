@@ -1,13 +1,21 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import {
+  ProjectHubSlackHubConfig,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as NodeOS from "node:os";
 
 import * as ServerSecretStore from "../../auth/ServerSecretStore.ts";
@@ -44,6 +52,8 @@ const makeHarnessLayer = (options: {
   readonly onCall?: (call: RecordedCall) => void;
   readonly authTestTeamId?: () => string;
   readonly usersInfo?: SlackClient.SlackClient["Service"]["usersInfo"];
+  readonly conversationsHistory?: SlackClient.SlackClient["Service"]["conversationsHistory"];
+  readonly conversationsReplies?: SlackClient.SlackClient["Service"]["conversationsReplies"];
 }) =>
   Layer.unwrap(
     Effect.gen(function* () {
@@ -99,8 +109,10 @@ const makeHarnessLayer = (options: {
               botId: "B01BOT",
             }),
           botsInfo: (input) => Effect.succeed({ botId: input.botId, appId: "A01APP" }),
-          conversationsHistory: () => Effect.succeed({ messages: [] }),
-          conversationsReplies: () => Effect.succeed({ messages: [] }),
+          conversationsHistory:
+            options.conversationsHistory ?? (() => Effect.succeed({ messages: [] })),
+          conversationsReplies:
+            options.conversationsReplies ?? (() => Effect.succeed({ messages: [] })),
           usersInfo:
             options.usersInfo ??
             ((input) => Effect.succeed({ id: input.user, displayName: input.user })),
@@ -213,7 +225,7 @@ it.effect(
       // Add Bob as a chat-only collaborator strictly on Hub A.
       const statusAfterAdd = yield* slack.updateUsers({
         projectId: projectA,
-        action: "add",
+        action: "add_hub_collaborator",
         userId: "U02BOB01",
         displayName: "Bob",
       });
@@ -221,7 +233,7 @@ it.effect(
       const hubAStatus = statusAfterAdd.hubs.find((h) => h.projectId === projectA);
       const hubBStatus = statusAfterAdd.hubs.find((h) => h.projectId === projectB);
       expect(hubAStatus?.users).toHaveLength(1);
-      expect(hubAStatus?.users[0]).toMatchObject({
+      expect(hubAStatus?.users?.[0]).toMatchObject({
         userId: "U02BOB01",
         displayName: "Bob",
         role: "chat",
@@ -233,7 +245,7 @@ it.effect(
       const unknownExit = yield* Effect.exit(
         slack.updateUsers({
           projectId: ProjectId.make("project-does-not-exist"),
-          action: "add",
+          action: "add_hub_collaborator",
           userId: "U02BOB01",
         }),
       );
@@ -592,35 +604,35 @@ it.effect(
       // Blank displayName resolves via users.info.
       const afterCarol = yield* slack.updateUsers({
         projectId: projectA,
-        action: "add",
+        action: "add_hub_collaborator",
         userId: "U03CAROL",
       });
       expect(
         afterCarol.hubs
           .find((h) => h.projectId === projectA)
-          ?.users.find((u) => u.userId === "U03CAROL")?.displayName,
+          ?.users?.find((u) => u.userId === "U03CAROL")?.displayName,
       ).toBe("Carol Chen");
 
       // Failed users.info falls back to userId without failing updateUsers.
       const afterDave = yield* slack.updateUsers({
         projectId: projectA,
-        action: "add",
+        action: "add_hub_collaborator",
         userId: "U04DAVE",
       });
       expect(
         afterDave.hubs
           .find((h) => h.projectId === projectA)
-          ?.users.find((u) => u.userId === "U04DAVE")?.displayName,
+          ?.users?.find((u) => u.userId === "U04DAVE")?.displayName,
       ).toBe("U04DAVE");
 
       // Removing a collaborator deletes only that collaborator.
       const afterRemoveDave = yield* slack.updateUsers({
         projectId: projectA,
-        action: "remove",
+        action: "remove_hub_collaborator",
         userId: "U04DAVE",
       });
       expect(
-        afterRemoveDave.hubs.find((h) => h.projectId === projectA)?.users.map((u) => u.userId),
+        afterRemoveDave.hubs.find((h) => h.projectId === projectA)?.users?.map((u) => u.userId),
       ).toEqual(["U03CAROL"]);
 
       // Workspace switch clears hub_slack_hub_users from the previous team_id.
@@ -640,7 +652,7 @@ it.effect(
       // Re-add collaborator on T02OTHER, then disconnect({ clearTokens: true }) clears hub_slack_hub_users.
       yield* slack.updateUsers({
         projectId: projectA,
-        action: "add",
+        action: "add_hub_collaborator",
         userId: "U03CAROL",
         displayName: "Carol",
       });
@@ -671,5 +683,368 @@ it.effect(
         }),
       ),
     );
+  },
+);
+
+const LegacyUpdateUsersInput = Schema.Struct({
+  action: Schema.Literals(["add", "remove"]),
+  userId: TrimmedNonEmptyString,
+  displayName: Schema.optional(Schema.String),
+});
+const decodeLegacyUpdateUsersExit = Schema.decodeUnknownExit(LegacyUpdateUsersInput);
+const decodeHubConfigSync = Schema.decodeUnknownSync(ProjectHubSlackHubConfig);
+
+it("rejects collaborator actions on legacy updateUsers schema and preserves undefined users on older hub configs", () => {
+  expect(
+    Exit.isFailure(
+      decodeLegacyUpdateUsersExit({
+        action: "add_hub_collaborator",
+        projectId: "project-alpha",
+        userId: "U02BOB01",
+      }),
+    ),
+  ).toBe(true);
+  expect(
+    Exit.isFailure(
+      decodeLegacyUpdateUsersExit({
+        action: "remove_hub_collaborator",
+        projectId: "project-alpha",
+        userId: "U02BOB01",
+      }),
+    ),
+  ).toBe(true);
+
+  const olderHubPayload = decodeHubConfigSync({
+    projectId: "project-alpha",
+    projectTitle: "Alpha",
+    hubEnabled: true,
+    enabled: true,
+    handle: "alpha",
+    homeChannelId: null,
+    mirrorOutboxMode: "correlated_only",
+  });
+  expect(olderHubPayload.users).toBeUndefined();
+});
+
+it.effect(
+  "blocks recentContext disclosure for per-Hub collaborators on top-level mentions and unauthorized bound threads",
+  () => {
+    const calls: Array<RecordedCall> = [];
+    let historyCalls = 0;
+    let repliesCalls = 0;
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const { projectA } = yield* seedTwoHubsAndAdmin;
+
+      yield* slack.updateUsers({
+        projectId: projectA,
+        action: "add_hub_collaborator",
+        userId: "U02BOB01",
+        displayName: "Bob",
+      });
+
+      // Alice starts a private Beta thread.
+      const aliceB = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01SHARED",
+          ts: "1733690100.000100",
+          text: "<@U01BOT> beta: start private Beta thread",
+        },
+      });
+      expect(aliceB.outcome).toBe("enqueued");
+      // Environment admin top-level mention fetches channel history as before.
+      expect(historyCalls).toBe(1);
+      historyCalls = 0;
+      repliesCalls = 0;
+
+      // Bob's cross-Hub mention to Alpha inside Beta's bound thread must NOT fetch Beta thread replies.
+      const bobCrossHub = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C01SHARED",
+          ts: "1733690100.000200",
+          thread_ts: "1733690100.000100",
+          text: "<@U01BOT> alpha: check this",
+        },
+      });
+      expect(bobCrossHub.outcome).toBe("enqueued");
+      if (bobCrossHub.outcome !== "enqueued") throw new Error("expected enqueued");
+      expect(repliesCalls).toBe(0);
+      expect(historyCalls).toBe(0);
+
+      // Bob's top-level channel mention to Alpha must NOT fetch unscoped channel history.
+      const bobTopLevel = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C01SHARED",
+          ts: "1733690200.000100",
+          text: "<@U01BOT> alpha: top-level ping",
+        },
+      });
+      expect(bobTopLevel.outcome).toBe("enqueued");
+      if (bobTopLevel.outcome !== "enqueued") throw new Error("expected enqueued");
+      expect(repliesCalls).toBe(0);
+      expect(historyCalls).toBe(0);
+
+      const alphaEvents = yield* inbox.listRecent(projectA, 10);
+      const crossPayload = alphaEvents.find((e) => e.id === bobCrossHub.inboxEventId)?.payload as {
+        readonly slack?: { readonly recentContext?: unknown };
+      };
+      const topPayload = alphaEvents.find((e) => e.id === bobTopLevel.inboxEventId)?.payload as {
+        readonly slack?: { readonly recentContext?: unknown };
+      };
+      expect(crossPayload.slack?.recentContext).toBeUndefined();
+      expect(topPayload.slack?.recentContext).toBeUndefined();
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarnessLayer({
+          suffix: "recent-context-isolation",
+          calls,
+          conversationsHistory: () =>
+            Effect.sync(() => {
+              historyCalls += 1;
+              return {
+                messages: [
+                  {
+                    ts: "1733690000.000050",
+                    user: "U01ALICE",
+                    botId: null,
+                    username: null,
+                    text: "Secret Beta channel chatter",
+                    team: "T01TEAM",
+                    userTeam: null,
+                    sourceTeam: null,
+                    subtype: null,
+                    attachments: [],
+                  },
+                ],
+              };
+            }),
+          conversationsReplies: () =>
+            Effect.sync(() => {
+              repliesCalls += 1;
+              return {
+                messages: [
+                  {
+                    ts: "1733690100.000100",
+                    user: "U01ALICE",
+                    botId: null,
+                    username: null,
+                    text: "Secret Beta thread reply",
+                    team: "T01TEAM",
+                    userTeam: null,
+                    sourceTeam: null,
+                    subtype: null,
+                    attachments: [],
+                  },
+                ],
+              };
+            }),
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "scopes recordTaskCreatedDuringRun to projectId so cross-Hub runs never mutate another Hub's thread binding",
+  () => {
+    const calls: Array<RecordedCall> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const mirror = yield* SlackOutboundMirror.SlackOutboundMirror;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const { projectA, projectB } = yield* seedTwoHubsAndAdmin;
+
+      yield* slack.updateUsers({
+        projectId: projectA,
+        action: "add_hub_collaborator",
+        userId: "U02BOB01",
+        displayName: "Bob",
+      });
+
+      // Bind thread to Beta.
+      yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U01ALICE",
+          channel: "C01SHARED",
+          ts: "1733691000.000100",
+          text: "<@U01BOT> beta: start Beta thread",
+        },
+      });
+
+      // Cross-Hub mention routes to Alpha inside Beta's bound thread.
+      const cross = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "app_mention",
+          channel_type: "channel",
+          user: "U02BOB01",
+          channel: "C01SHARED",
+          ts: "1733691000.000200",
+          thread_ts: "1733691000.000100",
+          text: "<@U01BOT> alpha: file a task for Alpha",
+        },
+      });
+      expect(cross.outcome).toBe("enqueued");
+      if (cross.outcome !== "enqueued") throw new Error("expected enqueued");
+
+      // Assign that inbox event to an active Alpha Coordinator run and create an Alpha task.
+      const runId = RunId.make("run-alpha-cross-1");
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET coordinator_run_id = ${runId}, status = 'processing'
+        WHERE id = ${cross.inboxEventId}
+      `;
+      const task = yield* board.createTask({
+        projectId: projectA,
+        title: "Alpha cross-hub task",
+      });
+
+      yield* mirror.recordTaskCreatedDuringRun({
+        projectId: projectA,
+        runId,
+        taskId: task.id,
+      });
+
+      // Beta's hub_slack_threads row must remain untouched.
+      const betaThreadRows = yield* db.sql<{ readonly linked_task_ids_json: string }>`
+        SELECT linked_task_ids_json
+        FROM hub_slack_threads
+        WHERE project_id = ${projectB}
+          AND team_id = 'T01TEAM'
+          AND channel_id = 'C01SHARED'
+          AND thread_ts = '1733691000.000100'
+      `;
+      expect(betaThreadRows).toEqual([{ linked_task_ids_json: "[]" }]);
+
+      // Alpha's task must be marked routing-ambiguous.
+      const taskRows = yield* db.sql<{ readonly slack_routing_ambiguous: number }>`
+        SELECT slack_routing_ambiguous
+        FROM hub_tasks
+        WHERE project_id = ${projectA}
+          AND id = ${task.id}
+      `;
+      expect(taskRows).toEqual([{ slack_routing_ambiguous: 1 }]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarnessLayer({ suffix: "record-task-scope", calls })));
+  },
+);
+
+it.effect(
+  "serializes updateUsers writes with disconnect so in-flight usersInfo cannot resurrect cleared collaborators",
+  () => {
+    const calls: Array<RecordedCall> = [];
+    const usersInfoStarted = Deferred.makeUnsafe<void>();
+    const releaseUsersInfo = Deferred.makeUnsafe<void>();
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const { projectA } = yield* seedTwoHubsAndAdmin;
+
+      const updateFiber = yield* Effect.forkChild(
+        slack.updateUsers({
+          projectId: projectA,
+          action: "add_hub_collaborator",
+          userId: "U09RACE1",
+        }),
+      );
+
+      yield* Deferred.await(usersInfoStarted);
+      yield* slack.disconnect({ clearTokens: true });
+      Deferred.doneUnsafe(releaseUsersInfo, Exit.void);
+
+      const updateExit = yield* Fiber.await(updateFiber);
+      expect(Exit.isFailure(updateExit)).toBe(true);
+
+      const remaining = yield* db.sql<{ readonly user_id: string }>`
+        SELECT user_id FROM hub_slack_hub_users
+      `;
+      expect(remaining).toEqual([]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(
+      Effect.provide(
+        makeHarnessLayer({
+          suffix: "update-users-race",
+          calls,
+          usersInfo: (input) =>
+            Effect.gen(function* () {
+              Deferred.doneUnsafe(usersInfoStarted, Exit.void);
+              yield* Deferred.await(releaseUsersInfo);
+              return { id: input.user, displayName: "Race User" };
+            }),
+        }),
+      ),
+    );
+  },
+);
+
+it.effect(
+  "allows an existing per-Hub collaborator to redeem a valid DM link code and become an environment admin",
+  () => {
+    const calls: Array<RecordedCall> = [];
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const slack = yield* ProjectHubSlackService.ProjectHubSlackService;
+      const { projectA } = yield* seedTwoHubsAndAdmin;
+
+      yield* slack.updateUsers({
+        projectId: projectA,
+        action: "add_hub_collaborator",
+        userId: "U02BOB01",
+        displayName: "Bob",
+      });
+      // Remove the only existing environment admin to simulate admin recovery.
+      yield* slack.updateUsers({ action: "remove", userId: "U01ALICE" });
+
+      const { linkCode } = yield* slack.createLinkCode();
+      const redeem = yield* slack.handleEventsApiEnvelope({
+        team_id: "T01TEAM",
+        api_app_id: "A01APP",
+        event: {
+          type: "message",
+          channel_type: "im",
+          user: "U02BOB01",
+          channel: "D02BOB",
+          ts: "1733692000.000100",
+          text: `link ${linkCode.code}`,
+        },
+      });
+      expect(redeem).toEqual({ outcome: "enrolled_user", userId: "U02BOB01" });
+
+      const status = yield* slack.getStatus();
+      expect(status.users.map((u) => u.userId)).toEqual(["U02BOB01"]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeHarnessLayer({ suffix: "collab-link-code", calls })));
   },
 );

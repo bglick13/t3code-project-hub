@@ -14,6 +14,10 @@ const state = vi.hoisted(() => ({
   status: null as ProjectHubSlackStatus | null,
   calls: [] as Array<{ readonly name: string; readonly input: unknown }>,
   runners: new Map<string, (payload: { readonly input: unknown }) => Promise<unknown>>(),
+  pendingUpdateUsersGate: null as {
+    readonly promise: Promise<void>;
+    readonly resolve: () => void;
+  } | null,
 }));
 
 vi.mock(import("../../localApi"), async (original) => ({
@@ -99,18 +103,24 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
       state.runners.set(name, async (payload: { readonly input: unknown }) => {
         state.calls.push({ name, input: payload.input });
         if (name === "updateUsers") {
+          if (state.pendingUpdateUsersGate !== null) {
+            await state.pendingUpdateUsersGate.promise;
+          }
           const input = payload.input as {
-            readonly action: "add" | "remove";
+            readonly action: "add" | "remove" | "add_hub_collaborator" | "remove_hub_collaborator";
             readonly userId: string;
             readonly displayName?: string;
             readonly projectId?: ProjectId;
           };
-          if (input.projectId !== undefined) {
+          if (
+            input.action === "add_hub_collaborator" ||
+            input.action === "remove_hub_collaborator"
+          ) {
             state.status = {
               ...state.status!,
               hubs: state.status!.hubs.map((hub) => {
-                if (hub.projectId !== input.projectId) return hub;
-                if (input.action === "add") {
+                if (hub.projectId !== input.projectId || hub.users === undefined) return hub;
+                if (input.action === "add_hub_collaborator") {
                   const nextUser = {
                     userId: input.userId.trim().toUpperCase(),
                     displayName: input.displayName?.trim() || input.userId.trim().toUpperCase(),
@@ -235,7 +245,7 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     await expect.element(screen.getByText("Carol")).toBeVisible();
     expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
       projectId: projectAlpha,
-      action: "add",
+      action: "add_hub_collaborator",
       userId: "U03CAROL",
       displayName: "Carol",
     });
@@ -250,12 +260,147 @@ describe("ProjectHubSlackSettings per-Hub collaborators", () => {
     await screen.getByRole("button", { name: "Remove collaborator U02BOB from Alpha Hub" }).click();
     expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
       projectId: projectAlpha,
-      action: "remove",
+      action: "remove_hub_collaborator",
       userId: "U02BOB",
     });
     expect(screen.container.querySelector('[data-slack-hub-collaborator-id="U02BOB"]')).toBeNull();
     expect(
       screen.container.querySelector('[data-slack-hub-collaborator-id="U03CAROL"]'),
     ).not.toBeNull();
+  });
+
+  it("hides collaborator mutations when an older server omits hub.users", async () => {
+    state.calls = [];
+    state.pendingUpdateUsersGate = null;
+    state.status = {
+      configured: true,
+      enabled: true,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "connected",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: null,
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 1,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-09T16:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    await expect
+      .element(screen.getByText("Update this environment to manage project collaborators."))
+      .toBeVisible();
+    expect(
+      screen.container.querySelector(
+        'input[aria-label="Collaborator Slack User ID for Alpha Hub"]',
+      ),
+    ).toBeNull();
+  });
+
+  it("allows revoking saved collaborators while disconnected/reauth_required and disables Hub Save during in-flight collaborator mutations", async () => {
+    state.calls = [];
+    let releaseGate!: () => void;
+    const gatePromise = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+    state.pendingUpdateUsersGate = { promise: gatePromise, resolve: releaseGate };
+    state.status = {
+      configured: true,
+      enabled: false,
+      transportMode: "relay",
+      relayAvailable: true,
+      tunnelReachable: true,
+      connectionState: "reauth_required",
+      copiedStateBlocked: false,
+      policyDeniedBy: null,
+      teamId: "T05PANGRAM",
+      teamName: "Pangram Labs",
+      appId: "A05B3HUB",
+      botUserId: "U05BOT",
+      installedByUserId: "U05BEN",
+      reauthReason: "tokens_revoked",
+      appTokenLast4: null,
+      botTokenLast4: null,
+      numConnections: 0,
+      multiConnectionWarning: false,
+      lastError: null,
+      lastConnectedAt: "2026-12-09T16:00:00.000Z",
+      users: [],
+      hubs: [
+        {
+          projectId: projectAlpha,
+          projectTitle: "Alpha Hub",
+          hubEnabled: true,
+          enabled: true,
+          handle: "alpha",
+          homeChannelId: null,
+          mirrorOutboxMode: "correlated_only",
+          users: [
+            {
+              userId: "U02BOB",
+              displayName: "Bob",
+              role: "chat",
+              addedBy: "settings",
+              addedAt: "2026-12-09T16:10:00.000Z",
+            },
+          ],
+        },
+      ],
+      pendingLinkCode: null,
+      manifestYaml: "display_information:\n  name: B3 Project Hub\n",
+      createAppUrl: "https://api.slack.com/apps?new_app=1",
+    };
+
+    await using screen = await render(<ProjectHubSlackSettings />);
+
+    // Collaborator list is visible even when Slack is in reauth_required state.
+    await expect.element(screen.getByText("Bob")).toBeVisible();
+
+    // Dirty the Hub row so its Save button becomes enabled.
+    const handleInput = screen.getByLabelText("Slack handle for Alpha Hub");
+    await userEvent.type(handleInput, "-v2");
+    const saveButton = screen.getByRole("button", { name: "Save", exact: true });
+    await expect.element(saveButton).toBeEnabled();
+
+    // Start revoking Bob (held by gate) -> Save button must immediately disable while busyAction !== null.
+    await screen.getByRole("button", { name: "Remove collaborator U02BOB from Alpha Hub" }).click();
+    await expect.element(saveButton).toBeDisabled();
+
+    // Release gate -> Bob is removed and Save re-enables.
+    releaseGate();
+    state.pendingUpdateUsersGate = null;
+
+    await expect.element(saveButton).toBeEnabled();
+    expect(state.calls.filter((c) => c.name === "updateUsers").at(-1)?.input).toEqual({
+      projectId: projectAlpha,
+      action: "remove_hub_collaborator",
+      userId: "U02BOB",
+    });
+    expect(screen.container.querySelector('[data-slack-hub-collaborator-id="U02BOB"]')).toBeNull();
   });
 });

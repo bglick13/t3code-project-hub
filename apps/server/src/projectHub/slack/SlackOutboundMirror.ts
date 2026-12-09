@@ -669,18 +669,54 @@ const make = Effect.gen(function* () {
       }
       if (destinations.length !== 1) return;
       const target = destinations[0]!;
+      // Environment admins own all Hubs and rely on cross-hub private-thread task links (SlackPhase2),
+      // while non-admin collaborator runs must never mutate another Hub's thread binding row.
+      const restrictToProjectThread = yield* db.sql<{ readonly non_admin: number }>`
+        SELECT 1 AS non_admin
+        FROM hub_inbox_events e
+        INNER JOIN hub_slack_messages m
+          ON m.project_id = e.project_id
+         AND ${slackOriginJoinSql}
+        WHERE e.project_id = ${input.projectId}
+          AND e.coordinator_run_id = ${input.runId}
+          AND e.status IN ('processing', 'completed')
+          AND NOT (
+            (
+              json_extract(e.payload_json, '$.slack.senderScope') IS NULL
+              AND json_extract(e.payload_json, '$.slack.senderRole') IS NULL
+            )
+            OR (
+              json_extract(e.payload_json, '$.slack.senderScope') = 'environment_admin'
+              AND json_extract(e.payload_json, '$.slack.senderRole') = 'admin'
+            )
+          )
+        LIMIT 1
+      `.pipe(
+        Effect.map((rows) => rows.length > 0),
+        Effect.orElseSucceed(() => true),
+      );
       const updatedAt = yield* nowIso;
       yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
-            const rows = yield* db.sql<{ readonly linked_task_ids_json: string }>`
-              SELECT linked_task_ids_json
-              FROM hub_slack_threads
-              WHERE team_id = ${target.team_id}
-                AND channel_id = ${target.channel_id}
-                AND thread_ts = ${target.thread_ts}
-              LIMIT 1
-            `;
+            const rows = restrictToProjectThread
+              ? yield* db.sql<{ readonly linked_task_ids_json: string }>`
+                  SELECT linked_task_ids_json
+                  FROM hub_slack_threads
+                  WHERE project_id = ${input.projectId}
+                    AND team_id = ${target.team_id}
+                    AND channel_id = ${target.channel_id}
+                    AND thread_ts = ${target.thread_ts}
+                  LIMIT 1
+                `
+              : yield* db.sql<{ readonly linked_task_ids_json: string }>`
+                  SELECT linked_task_ids_json
+                  FROM hub_slack_threads
+                  WHERE team_id = ${target.team_id}
+                    AND channel_id = ${target.channel_id}
+                    AND thread_ts = ${target.thread_ts}
+                  LIMIT 1
+                `;
             const existing = rows[0];
             if (existing === undefined) {
               yield* db.sql`
@@ -695,13 +731,24 @@ const make = Effect.gen(function* () {
               parseLinkedTaskIds(existing.linked_task_ids_json),
               input.taskId,
             );
-            yield* db.sql`
-              UPDATE hub_slack_threads
-              SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
-              WHERE team_id = ${target.team_id}
-                AND channel_id = ${target.channel_id}
-                AND thread_ts = ${target.thread_ts}
-            `;
+            if (restrictToProjectThread) {
+              yield* db.sql`
+                UPDATE hub_slack_threads
+                SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
+                WHERE project_id = ${input.projectId}
+                  AND team_id = ${target.team_id}
+                  AND channel_id = ${target.channel_id}
+                  AND thread_ts = ${target.thread_ts}
+              `;
+            } else {
+              yield* db.sql`
+                UPDATE hub_slack_threads
+                SET linked_task_ids_json = ${encodeJson(nextIds)}, updated_at = ${updatedAt}
+                WHERE team_id = ${target.team_id}
+                  AND channel_id = ${target.channel_id}
+                  AND thread_ts = ${target.thread_ts}
+              `;
+            }
           }),
         )
         .pipe(Effect.ignore);

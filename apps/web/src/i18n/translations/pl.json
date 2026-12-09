@@ -27402,5 +27402,6 @@
   "7f879e9053679146": "Nazwa (opcjonalnie)",
   "831f1d32bfeae805": ["Nazwa współpracownika dla ", ["project"]],
   "c821d7fbfff789b9": "Nie udało się dodać współpracownika projektu",
-  "0883b647f8e5e208": "Nie udało się usunąć współpracownika projektu"
+  "0883b647f8e5e208": "Nie udało się usunąć współpracownika projektu",
+  "e68673c3aa8441bf": "Zaktualizuj to środowisko, aby zarządzać współpracownikami projektu."
 }

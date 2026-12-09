@@ -25695,5 +25695,6 @@
   "7f879e9053679146": "Nombre (opcional)",
   "831f1d32bfeae805": ["Nombre del colaborador para ", ["project"]],
   "c821d7fbfff789b9": "No se pudo añadir al colaborador del proyecto",
-  "0883b647f8e5e208": "No se pudo quitar al colaborador del proyecto"
+  "0883b647f8e5e208": "No se pudo quitar al colaborador del proyecto",
+  "e68673c3aa8441bf": "Actualiza este entorno para gestionar colaboradores del proyecto."
 }

@@ -16,7 +16,7 @@ Requires **T3 Connect** (`Settings → Connections`) to be linked on this enviro
 - **Shared workspaces & multi-user isolation:** Multiple teammates on the same Slack workspace can each connect their own B3 environment. DMs and new `@B3 Hub` mentions route strictly to the connecting user's environment, while follow-ups and button clicks inside a bound thread stay routed to the environment that owns that thread. Each Slack account can be linked to one active Relay environment per workspace at a time (connecting a second environment supersedes the first; use self-hosted Socket Mode below if you want multiple bots in one workspace).
 - **Temporary disconnects:** If your T3 Connect tunnel goes offline, Slack shows an offline notice and resumes automatically when the tunnel reconnects—no re-authorization is required. If the Slack app is uninstalled or revoked, click **Reconnect Slack** (your Hub handles and operator allowlist are preserved).
 - **Home channels:** In Relay mode, mention `@B3 Hub` once in a channel before assigning that channel as a Hub's **Home channel ID** (or run `@B3 Hub home <handle>` directly in the channel).
-- **Fail-closed & copied-state safety:** Local `Authorized Slack operators` remains authoritative for every Hub. Development servers running on copied state never accept Slack events or send outbound replies.
+- **Fail-closed & copied-state safety:** Local **Environment admins (all Hubs)** remains authoritative for every Hub. You can also grant per-Hub **Project collaborators (chat only)** under each enabled Hub: in 1-click mode collaborators can chat inside bound threads you start for that Hub (and anywhere in self-hosted Socket Mode), cannot answer Outbox buttons or change channel defaults, and are attributed as chat-only collaborators to the Coordinator. Development servers running on copied state never accept Slack events or send outbound replies.
 
 ## Advanced / Self-hosted (Socket Mode)
 
@@ -27,7 +27,7 @@ If you prefer not to route Slack traffic through B3 Relay—or want multiple sim
    - Under **Basic Information → App-Level Tokens**, generate a token with the `connections:write` scope (`xapp-...`).
    - Under **Install App**, install the app to your workspace and copy the **Bot User OAuth Token** (`xoxb-...`).
 3. Paste both tokens and click **Verify & Connect**. Tokens are stored write-only on the server and never sent back to the browser.
-4. Enroll yourself under **Authorized Slack operators** by clicking **Generate link code** and DMing `link <CODE>` to your Slack bot (or add Slack user IDs `U...` manually).
+4. Enroll yourself under **Environment admins (all Hubs)** by clicking **Generate link code** and DMing `link <CODE>` to your Slack bot (or add Slack user IDs `U...` manually).
 
 You can switch between **B3 Relay** and **Socket Mode** at any time without losing your Hub handles or operator allowlist.
 

@@ -25768,5 +25768,6 @@
   "7f879e9053679146": "Name (optional)",
   "831f1d32bfeae805": ["Name des Mitarbeiters für ", ["project"]],
   "c821d7fbfff789b9": "Projektmitarbeiter konnte nicht hinzugefügt werden",
-  "0883b647f8e5e208": "Projektmitarbeiter konnte nicht entfernt werden"
+  "0883b647f8e5e208": "Projektmitarbeiter konnte nicht entfernt werden",
+  "e68673c3aa8441bf": "Aktualisiere diese Umgebung, um Projektmitarbeiter zu verwalten."
 }

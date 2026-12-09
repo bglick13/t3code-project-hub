@@ -2678,10 +2678,8 @@ export const ProjectHubSlackHubConfig = Schema.Struct({
   handle: Schema.NullOr(TrimmedNonEmptyString),
   homeChannelId: Schema.NullOr(TrimmedNonEmptyString),
   mirrorOutboxMode: ProjectHubSlackMirrorOutboxMode,
-  // Older servers omit per-Hub collaborators; decode with an empty list.
-  users: Schema.Array(ProjectHubSlackHubUser).pipe(
-    Schema.withDecodingDefault(Effect.succeed([] as ReadonlyArray<ProjectHubSlackHubUser>)),
-  ),
+  // Older servers omit per-Hub collaborators; keep optional so clients can detect support.
+  users: Schema.optional(Schema.Array(ProjectHubSlackHubUser)),
 });
 export type ProjectHubSlackHubConfig = typeof ProjectHubSlackHubConfig.Type;
 
@@ -2790,13 +2788,20 @@ export type ProjectHubSlackDisconnectInput = typeof ProjectHubSlackDisconnectInp
 export const ProjectHubSlackCreateLinkCodeInput = Schema.Struct({});
 export type ProjectHubSlackCreateLinkCodeInput = typeof ProjectHubSlackCreateLinkCodeInput.Type;
 
-export const ProjectHubSlackUpdateUsersInput = Schema.Struct({
-  action: Schema.Literals(["add", "remove"]),
-  userId: TrimmedNonEmptyString,
-  displayName: Schema.optional(Schema.String),
-  projectId: Schema.optional(ProjectId),
-  role: Schema.optional(ProjectHubSlackHubUserRole),
-});
+export const ProjectHubSlackUpdateUsersInput = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literals(["add", "remove"]),
+    userId: TrimmedNonEmptyString,
+    displayName: Schema.optional(Schema.String),
+  }),
+  Schema.Struct({
+    action: Schema.Literals(["add_hub_collaborator", "remove_hub_collaborator"]),
+    projectId: ProjectId,
+    userId: TrimmedNonEmptyString,
+    displayName: Schema.optional(Schema.String),
+    role: Schema.optional(ProjectHubSlackHubUserRole),
+  }),
+]);
 export type ProjectHubSlackUpdateUsersInput = typeof ProjectHubSlackUpdateUsersInput.Type;
 
 export const ProjectHubSlackUpdateHubInput = Schema.Struct({
