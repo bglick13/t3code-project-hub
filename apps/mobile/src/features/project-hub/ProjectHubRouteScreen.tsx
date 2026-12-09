@@ -5,22 +5,20 @@ import { countActiveHubWorkers } from "@t3tools/client-runtime/project-hub-threa
 import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { Pressable, View } from "react-native";
+import { View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { LoadingScreen } from "../../components/LoadingScreen";
-import { ProjectFavicon } from "../../components/ProjectFavicon";
 import { ProjectHubOnboarding } from "../../components/projectHub/ProjectHubOnboarding";
 import {
   ProjectHubUnsupportedState,
   ProjectHubWorkspace,
+  type ProjectHubBoardChromeState,
 } from "../../components/projectHub/ProjectHubWorkspace";
 import type { ProjectHubMobileTab } from "../../components/projectHub/projectHubLayout";
 import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction } from "../../components/ui/AppBar.types";
-import { SymbolView } from "../../components/ui/AppSymbol";
-import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
 import { useBarOverlap } from "../../components/ui/useBarInset";
@@ -86,6 +84,13 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     reportFailure: false,
   });
   const [waking, setWaking] = useState(false);
+  const [boardSearchOpen, setBoardSearchOpen] = useState(false);
+  const [boardFilterSheetOpen, setBoardFilterSheetOpen] = useState(false);
+  const [boardChromeState, setBoardChromeState] = useState<ProjectHubBoardChromeState>({
+    active: false,
+    hasSearchQuery: false,
+    hasActiveFilters: false,
+  });
 
   const allThreads = useThreadShells();
   const projectHubUnsupported = serverConfigUnsupported || live.data?.status === "unsupported";
@@ -138,7 +143,31 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     );
   };
 
+  const boardControlsVisible = isEnabled && boardChromeState.active;
   const appBarActions: AppBarAction[] = [
+    ...(boardControlsVisible
+      ? [
+          {
+            accessibilityLabel:
+              boardSearchOpen || boardChromeState.hasSearchQuery
+                ? gt`Close search`
+                : gt`Search board tasks and posts`,
+            icon: "magnifyingglass" as const,
+            selected: boardSearchOpen || boardChromeState.hasSearchQuery,
+            separateBackground: false,
+            onPress: () => setBoardSearchOpen((open) => !open),
+          },
+          {
+            accessibilityLabel: gt`Filter and sort tasks`,
+            icon: boardChromeState.hasActiveFilters
+              ? ("line.3.horizontal.decrease.circle.fill" as const)
+              : ("slider.horizontal.3" as const),
+            selected: boardChromeState.hasActiveFilters || boardFilterSheetOpen,
+            separateBackground: false,
+            onPress: () => setBoardFilterSheetOpen(true),
+          },
+        ]
+      : []),
     ...(isEnabled && canWake
       ? [
           {
@@ -146,6 +175,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             icon: "bolt.circle" as const,
             loading: waking,
             disabled: waking,
+            separateBackground: !boardControlsVisible,
             onPress: () => void handleWake(),
           },
         ]
@@ -155,6 +185,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
           {
             accessibilityLabel: gt`Project settings for ${{ project: projectName }}`,
             icon: "gearshape" as const,
+            separateBackground: !boardControlsVisible,
             onPress: handleOpenProjectSettings,
           },
         ]
@@ -196,46 +227,6 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
       />
 
       <View className="flex-1" style={{ paddingTop: barOverlap }}>
-        {project ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Project settings for ${{ project: projectName }}`}
-            onPress={handleOpenProjectSettings}
-            className="flex-row items-center gap-2.5 border-b border-border-subtle bg-screen px-4 py-2 active:opacity-70"
-          >
-            <ProjectFavicon
-              environmentId={project.environmentId}
-              projectTitle={project.title}
-              workspaceRoot={project.workspaceRoot}
-              faviconPath={project.faviconPath}
-              projectIcon={project.projectIcon}
-              size={20}
-            />
-            <View className="min-w-0 flex-1 flex-row items-center gap-2">
-              <Text
-                textRole="footnote"
-                numberOfLines={1}
-                className="min-w-0 shrink font-t3-medium text-foreground"
-              >
-                {project.title}
-              </Text>
-              <Text
-                textRole="caption"
-                numberOfLines={1}
-                className="min-w-0 flex-1 text-foreground-muted"
-              >
-                {project.workspaceRoot}
-              </Text>
-            </View>
-            <View className="shrink-0">
-              <SymbolView
-                name="chevron.right"
-                size={12}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </View>
-          </Pressable>
-        ) : null}
         {projectHubUnsupported ? (
           <ProjectHubUnsupportedState />
         ) : live.error ? (
@@ -269,6 +260,11 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
               taskId: props.route.params.taskId,
               linkEventId: props.route.params.linkEventId,
             }}
+            boardSearchOpen={boardSearchOpen}
+            onBoardSearchOpenChange={setBoardSearchOpen}
+            boardFilterSheetOpen={boardFilterSheetOpen}
+            onBoardFilterSheetOpenChange={setBoardFilterSheetOpen}
+            onBoardChromeStateChange={setBoardChromeState}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}
             onOpenProjectSettings={project !== null ? handleOpenProjectSettings : undefined}

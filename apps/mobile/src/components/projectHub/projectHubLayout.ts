@@ -337,6 +337,25 @@ export function selectBoardChannel(
   };
 }
 
+export function openBoardWithStatusFilter(
+  prev: ProjectHubBoardState,
+  statusFilter: ProjectHubBoardStatusFilter,
+): ProjectHubBoardState {
+  return {
+    ...prev,
+    boardView: "tasks",
+    selectedChannelId: null,
+    statusFilter,
+    searchQuery: "",
+    selectedLabels: [],
+    focusedTaskId: null,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
+  };
+}
+
 export function toggleBoardTaskFocus(
   prev: ProjectHubBoardState,
   taskId: string,

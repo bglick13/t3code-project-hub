@@ -106,11 +106,12 @@ export const ARTIFACT_KIND_FILTERS: ReadonlyArray<{
 export function formatHubTimestamp(
   iso: string | null | undefined,
   resolve: MessageResolver = m,
+  nowMs: number = Date.now(),
 ): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  const diffMs = Date.now() - date.getTime();
+  const diffMs = nowMs - date.getTime();
   const absMs = Math.abs(diffMs);
   const future = diffMs < 0;
   if (absMs < 60_000) {
@@ -129,6 +130,57 @@ export function formatHubTimestamp(
     return future ? resolve(msg`in ${{ days }}d`) : resolve(msg`${{ days }}d ago`);
   }
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+export const LEASE_EXPIRING_SOON_MS = 5 * 60_000;
+
+export type TaskLeaseAlert = "expired" | "expiring_soon" | null;
+
+export function getTaskLeaseAlert(
+  leaseExpiresAt: string | null | undefined,
+  nowMs: number = Date.now(),
+): TaskLeaseAlert {
+  if (!leaseExpiresAt) return null;
+  const expiresAtMs = Date.parse(leaseExpiresAt);
+  if (!Number.isFinite(expiresAtMs)) return null;
+  const remainingMs = expiresAtMs - nowMs;
+  if (remainingMs <= 0) return "expired";
+  if (remainingMs < LEASE_EXPIRING_SOON_MS) return "expiring_soon";
+  return null;
+}
+
+export function summarizeTaskDescription(markdown: string): string {
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const cleaned = rawLine
+      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)+/, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+  return "";
+}
+
+export function taskStatusDotClassName(status: ProjectBoardTaskDisplayStatus): string {
+  switch (status) {
+    case "blocked":
+    case "failed":
+      return "bg-danger";
+    case "claimed":
+    case "in_review":
+      return "bg-warning";
+    case "completed":
+      return "bg-emerald-500";
+    case "ready":
+    case "waiting":
+    case "canceled":
+      return "bg-foreground-muted/40";
+  }
 }
 
 export function formatByteSize(bytes: number): string {

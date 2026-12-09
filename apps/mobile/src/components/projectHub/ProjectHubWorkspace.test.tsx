@@ -67,16 +67,29 @@ vi.mock("react-native", () => {
       {children}
     </div>
   );
+  const ScrollView = ({ children }: { children?: ReactNode }) => (
+    <div data-rn="scrollview">{children}</div>
+  );
   const Pressable = ({
     children,
     onPress,
     accessibilityLabel,
+    accessibilityRole,
+    accessibilityState,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     accessibilityLabel?: string;
+    accessibilityRole?: string;
+    accessibilityState?: { selected?: boolean };
   }) => (
-    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      type="button"
+      role={accessibilityRole}
+      aria-label={accessibilityLabel}
+      aria-selected={accessibilityState?.selected}
+      onClick={onPress}
+    >
       {children}
     </button>
   );
@@ -84,6 +97,7 @@ vi.mock("react-native", () => {
     Keyboard: { dismiss: () => keyboardDismissSpy() },
     Platform: { OS: "ios" },
     Pressable,
+    ScrollView,
     View,
   };
 });
@@ -198,10 +212,12 @@ vi.mock("./ProjectHubOverviewTab", () => ({
   ProjectHubOverviewTab: ({
     scrollsToTop,
     onOpenThreads,
+    onOpenBoardStatus,
     customDraftsById,
   }: {
     scrollsToTop?: boolean;
     onOpenThreads?: () => void;
+    onOpenBoardStatus?: (statusFilter: string) => void;
     customDraftsById?: ReadonlyMap<
       string,
       { open: boolean; text: string; expectedRevision?: number }
@@ -215,6 +231,15 @@ vi.mock("./ProjectHubOverviewTab", () => ({
       {onOpenThreads ? (
         <button type="button" data-testid="overview-open-threads" onClick={onOpenThreads}>
           Open Threads
+        </button>
+      ) : null}
+      {onOpenBoardStatus ? (
+        <button
+          type="button"
+          data-testid="overview-open-blocked-board"
+          onClick={() => onOpenBoardStatus("blocked")}
+        >
+          Open Blocked Board
         </button>
       ) : null}
     </div>
@@ -240,8 +265,18 @@ vi.mock("./ProjectHubThreadsTab", () => ({
   ),
 }));
 vi.mock("./ProjectHubBoardTab", () => ({
-  ProjectHubBoardTab: ({ scrollsToTop }: { scrollsToTop?: boolean }) => (
-    <div data-testid="hub-board" data-scrolls-to-top={String(scrollsToTop)} />
+  ProjectHubBoardTab: ({
+    scrollsToTop,
+    boardState,
+  }: {
+    scrollsToTop?: boolean;
+    boardState?: { statusFilter: string };
+  }) => (
+    <div
+      data-testid="hub-board"
+      data-scrolls-to-top={String(scrollsToTop)}
+      data-status-filter={boardState?.statusFilter ?? ""}
+    />
   ),
 }));
 vi.mock("./ProjectHubMemoryTab", () => ({
@@ -343,8 +378,8 @@ it("defers mounting the compact thread pane until visible, dismisses keyboard on
       container.querySelector('[data-testid="hub-overview"]')?.getAttribute("data-scrolls-to-top"),
     ).toBe("true");
 
-    // Switch Hub tab to Board and verify Board owns scrollsToTop while Hub is visible.
-    const boardTab = container.querySelector<HTMLButtonElement>('[data-segment="board"]');
+    // Switch Hub tab to Board via the underline tab strip and verify Board owns scrollsToTop while Hub is visible.
+    const boardTab = container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Board"]');
     expect(boardTab).not.toBeNull();
     await act(async () => {
       boardTab!.click();
@@ -581,7 +616,7 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
     expect(container.textContent).toContain("1 decision waiting · answer it on the Overview →");
 
     // Switching Hub to Board restores the full Coordinator Outbox card.
-    const boardTab = container.querySelector<HTMLButtonElement>('[data-segment="board"]');
+    const boardTab = container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Board"]');
     await act(async () => {
       boardTab!.click();
     });
@@ -683,8 +718,10 @@ it("opens a worker thread in place from the Threads tab and returns via the Coor
       );
     });
 
-    // Threads tab displays the active worker badge.
-    expect(container.querySelector('[data-segment="threads"]')?.textContent).toBe("Threads (3)");
+    // Underline tab strip displays clean untruncated tab labels without parenthetical count clipping.
+    expect(container.querySelector('[role="tab"][aria-label="Threads"]')?.textContent).toBe(
+      "Threads",
+    );
 
     const coordNodeBefore = container.querySelector<HTMLElement>(
       `[data-testid="embedded-thread"][data-thread-id="${COORD_THREAD_ID}"]`,
@@ -908,7 +945,7 @@ it("allows returning from a worker thread back to the Coordinator setup pane whe
 
     // Open a worker thread from Threads.
     await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-segment="threads"]')!.click();
+      container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Threads"]')!.click();
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="select-worker-thread"]')!.click();
@@ -971,20 +1008,31 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
     const compactToggle = container
       .querySelector('[data-segment="hub"]')
       ?.closest('[data-testid="segmented-control"]');
-    const hubTabs = container
-      .querySelector('[data-segment="overview"]')
-      ?.closest('[data-testid="segmented-control"]');
+    const overviewTab = container.querySelector('[role="tab"][aria-label="Overview"]');
+    const hubTabsScroll = overviewTab?.closest('[data-rn="scrollview"]');
     expect(compactToggle).not.toBeNull();
-    expect(hubTabs).not.toBeNull();
-    // Both segmented controls share the same immediate parent header row (one wrapper div each inside the flex-row),
+    expect(overviewTab).not.toBeNull();
+    expect(hubTabsScroll).not.toBeNull();
+    // Both the Hub/Coordinator switcher and the underline tab strip share the same immediate parent header row,
     // and the compact Hub/Coordinator toggle reserves explicit non-zero Yoga width for native iOS UISegmentedControl.
-    expect(compactToggle!.parentElement?.parentElement).toBe(hubTabs!.parentElement?.parentElement);
+    expect(compactToggle!.parentElement?.parentElement).toBe(
+      hubTabsScroll!.parentElement?.parentElement,
+    );
     const toggleWrapperStyle = JSON.parse(
       compactToggle!.parentElement?.getAttribute("data-style") ?? "{}",
     ) as Record<string, unknown>;
     expect(typeof toggleWrapperStyle.width).toBe("number");
     expect(toggleWrapperStyle.width as number).toBeGreaterThanOrEqual(196);
-    expect(container.querySelectorAll('[data-segment="overview"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[role="tab"][aria-label="Overview"]')).toHaveLength(1);
+
+    // Tapping a Board status cell from Overview switches to Board with that status filter applied.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="overview-open-blocked-board"]')!
+        .click();
+    });
+    const boardEl = container.querySelector('[data-testid="hub-board"]');
+    expect(boardEl?.getAttribute("data-status-filter")).toBe("blocked");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

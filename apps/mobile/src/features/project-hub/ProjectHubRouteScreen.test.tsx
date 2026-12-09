@@ -12,6 +12,15 @@ const navigateSpy = vi.fn();
 const threadRouteSpy = vi.fn();
 let mockLiveQueryData: unknown = undefined;
 let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNode) | null = null;
+let capturedWorkspaceProps: {
+  readonly boardSearchOpen?: boolean;
+  readonly boardFilterSheetOpen?: boolean;
+  readonly onBoardChromeStateChange?: (state: {
+    readonly active: boolean;
+    readonly hasSearchQuery: boolean;
+    readonly hasActiveFilters: boolean;
+  }) => void;
+} | null = null;
 
 const mockProject: EnvironmentProject = {
   id: PROJECT_ID,
@@ -90,9 +99,23 @@ vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
   ProjectHubUnsupportedState: () => <div data-testid="unsupported" />,
   ProjectHubWorkspace: (props: {
     renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
+    boardSearchOpen?: boolean;
+    boardFilterSheetOpen?: boolean;
+    onBoardChromeStateChange?: (state: {
+      readonly active: boolean;
+      readonly hasSearchQuery: boolean;
+      readonly hasActiveFilters: boolean;
+    }) => void;
   }) => {
     capturedRenderThreadPane = props.renderThreadPane;
-    return <div data-testid="workspace" />;
+    capturedWorkspaceProps = props;
+    return (
+      <div
+        data-testid="workspace"
+        data-board-search-open={String(props.boardSearchOpen ?? false)}
+        data-board-filter-open={String(props.boardFilterSheetOpen ?? false)}
+      />
+    );
   },
 }));
 
@@ -183,9 +206,19 @@ vi.mock("../threads/thread-preview-route", () => ({
 
 import { ProjectHubRouteScreen } from "./ProjectHubRouteScreen";
 
-it("renders the project favicon in the unified iOS/Android header strip and pushes checkout-scoped Project Settings without resetting the stack", async () => {
+it("owns project identity, settings, wake, and Board search/filter actions in the AppBar without a duplicate workspaceRoot banner", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   dispatchSpy.mockClear();
+  capturedWorkspaceProps = null;
+  mockLiveQueryData = {
+    status: "supported",
+    snapshot: {
+      config: { enabled: true, coordinatorThreadId: "thread-coord" },
+      tasks: [],
+      outbox: [],
+      provisionalHabits: [],
+    },
+  };
   const container = document.createElement("div");
   const root = createRoot(container);
 
@@ -203,16 +236,17 @@ it("renders the project favicon in the unified iOS/Android header strip and push
       );
     });
 
-    // AppBar uses plain title on both platforms (no ignored iOS titleContent).
+    // AppBar uses plain title on both platforms and does not leak raw workspaceRoot below it.
     const appBar = container.querySelector('[data-testid="app-bar"]');
     expect(appBar?.getAttribute("data-has-title-content")).toBe("false");
+    expect(appBar?.textContent).toContain("Pangram Verify");
+    expect(container.textContent).not.toContain("/home/ben/pangram");
 
-    // Unified compact identity strip displays the custom project icon on iOS and Android.
-    const favicon = container.querySelector('[data-testid="hub-header-favicon"]');
-    expect(favicon?.textContent).toBe("🚀");
-
-    // Tapping the AppBar gear action pushes SettingsProjectOverview scoped to this checkout.
-    const gearButton = container.querySelector<HTMLButtonElement>('[data-testid="appbar-action"]');
+    // Wake and Project settings actions live in the AppBar.
+    expect(container.querySelector('button[aria-label="Wake Coordinator"]')).not.toBeNull();
+    const gearButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Project settings for Pangram Verify"]',
+    );
     expect(gearButton).not.toBeNull();
     act(() => {
       gearButton!.click();
@@ -229,7 +263,35 @@ it("renders the project favicon in the unified iOS/Android header strip and push
         },
       },
     });
+
+    // When the Board tab becomes active, AppBar surfaces Search and Filter & sort icon actions.
+    expect(container.querySelector('button[aria-label="Search board tasks and posts"]')).toBeNull();
+    await act(async () => {
+      capturedWorkspaceProps?.onBoardChromeStateChange?.({
+        active: true,
+        hasSearchQuery: false,
+        hasActiveFilters: false,
+      });
+    });
+
+    const searchButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search board tasks and posts"]',
+    );
+    const filterButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter and sort tasks"]',
+    );
+    expect(searchButton).not.toBeNull();
+    expect(filterButton).not.toBeNull();
+
+    await act(async () => {
+      searchButton!.click();
+      filterButton!.click();
+    });
+    const workspace = container.querySelector('[data-testid="workspace"]');
+    expect(workspace?.getAttribute("data-board-search-open")).toBe("true");
+    expect(workspace?.getAttribute("data-board-filter-open")).toBe("true");
   } finally {
+    mockLiveQueryData = undefined;
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

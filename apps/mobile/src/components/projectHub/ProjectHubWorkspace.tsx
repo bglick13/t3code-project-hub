@@ -24,7 +24,7 @@ import {
 import { part, plural, useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { Keyboard, Pressable, View } from "react-native";
+import { Keyboard, Pressable, ScrollView, View } from "react-native";
 
 import {
   clearVisibleProjectHubPane,
@@ -58,17 +58,73 @@ import {
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   openArtifactInHub,
+  openBoardWithStatusFilter,
   resolveActiveProjectHubThreadId,
   returnToCoordinatorThread,
   selectCompactPane,
   selectHubTab,
   selectHubThread,
   type ProjectHubBoardState,
+  type ProjectHubBoardStatusFilter,
   type ProjectHubCompactPane,
   type ProjectHubDeepLinkParams,
   type ProjectHubMobileTab,
 } from "./projectHubLayout";
 import { PROJECT_HUB_MOBILE_TABS } from "./projectHubUtils";
+
+export interface ProjectHubBoardChromeState {
+  readonly active: boolean;
+  readonly hasSearchQuery: boolean;
+  readonly hasActiveFilters: boolean;
+}
+
+function HubUnderlineTabBar(props: {
+  readonly options: ReadonlyArray<{
+    readonly value: ProjectHubMobileTab;
+    readonly label: string;
+  }>;
+  readonly selected: ProjectHubMobileTab;
+  readonly onSelect: (tab: ProjectHubMobileTab) => void;
+}) {
+  return (
+    <ScrollView
+      horizontal
+      scrollsToTop={false}
+      showsHorizontalScrollIndicator={false}
+      contentContainerClassName="flex-row items-center gap-4 px-1"
+    >
+      {props.options.map((option) => {
+        const isSelected = option.value === props.selected;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: isSelected }}
+            accessibilityLabel={option.label}
+            onPress={() => props.onSelect(option.value)}
+            className={
+              isSelected
+                ? "border-b-2 border-foreground pb-2 pt-1.5"
+                : "border-b-2 border-transparent pb-2 pt-1.5 active:opacity-70"
+            }
+          >
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className={
+                isSelected
+                  ? "font-t3-semibold text-foreground"
+                  : "font-t3-medium text-foreground-muted"
+              }
+            >
+              {option.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
 
 function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
@@ -161,6 +217,11 @@ export function ProjectHubWorkspace(props: {
   readonly workerThreads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeWorkerCount: number;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
+  readonly boardSearchOpen?: boolean | undefined;
+  readonly onBoardSearchOpenChange?: ((open: boolean) => void) | undefined;
+  readonly boardFilterSheetOpen?: boolean | undefined;
+  readonly onBoardFilterSheetOpenChange?: ((open: boolean) => void) | undefined;
+  readonly onBoardChromeStateChange?: ((state: ProjectHubBoardChromeState) => void) | undefined;
   readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
   readonly onOpenProjectSettings?: () => void;
@@ -357,10 +418,6 @@ export function ProjectHubWorkspace(props: {
     retainedOutboxDraftIds,
   ).length;
   const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "overview");
-  const readyTaskCount = props.snapshot.tasks.filter((task) => task.status === "ready").length;
-  const staleHabitCount = (props.snapshot.provisionalHabits ?? []).filter(
-    (habit) => habit.status === "stale",
-  ).length;
 
   const handleSelectThread = (threadId: ThreadId) => {
     setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, splitPage.mode));
@@ -376,6 +433,11 @@ export function ProjectHubWorkspace(props: {
 
   const handleOpenArtifact = (artifactId: string) => {
     setViewState((prev) => openArtifactInHub(prev, artifactId));
+  };
+
+  const handleOpenBoardStatus = (statusFilter: ProjectHubBoardStatusFilter) => {
+    setBoardState((prev) => openBoardWithStatusFilter(prev, statusFilter));
+    setViewState((prev) => selectHubTab(prev, "board"));
   };
 
   const handleCreateCoordinator = async () => {
@@ -397,22 +459,10 @@ export function ProjectHubWorkspace(props: {
     }
   };
 
-  const tabOptions = PROJECT_HUB_MOBILE_TABS.map((tab) => {
-    const baseLabel = resolveMessage(tab.label);
-    if (tab.value === "overview" && unreadOutboxCount > 0) {
-      return { value: tab.value, label: `${baseLabel} (${unreadOutboxCount})` };
-    }
-    if (tab.value === "threads" && props.activeWorkerCount > 0) {
-      return { value: tab.value, label: `${baseLabel} (${props.activeWorkerCount})` };
-    }
-    if (tab.value === "board" && readyTaskCount > 0) {
-      return { value: tab.value, label: `${baseLabel} (${readyTaskCount})` };
-    }
-    if (tab.value === "memory" && staleHabitCount > 0) {
-      return { value: tab.value, label: `${baseLabel} (${staleHabitCount})` };
-    }
-    return { value: tab.value, label: baseLabel };
-  });
+  const tabOptions = PROJECT_HUB_MOBILE_TABS.map((tab) => ({
+    value: tab.value,
+    label: resolveMessage(tab.label),
+  }));
 
   const compactPaneOptions: ReadonlyArray<{
     readonly value: ProjectHubCompactPane;
@@ -485,6 +535,37 @@ export function ProjectHubWorkspace(props: {
       clearVisibleProjectHubPane(visiblePaneOwner);
     };
   }, [visiblePaneOwner]);
+
+  const isBoardTabVisible = showHubPane && viewState.activeTab === "board";
+  const boardHasSearchQuery = boardState.searchQuery.trim().length > 0;
+  const boardHasActiveFilters =
+    boardState.statusFilter !== "all" ||
+    boardState.selectedLabels.length > 0 ||
+    boardState.selectedChannelId !== null ||
+    boardState.sortBy !== "priority";
+  const onBoardChromeStateChange = props.onBoardChromeStateChange;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mirrors active Board tab search/filter indicators into the parent route's native AppBar actions.
+  useEffect(() => {
+    if (!onBoardChromeStateChange) return;
+    onBoardChromeStateChange({
+      active: isBoardTabVisible,
+      hasSearchQuery: boardHasSearchQuery,
+      hasActiveFilters: boardHasActiveFilters,
+    });
+  }, [onBoardChromeStateChange, isBoardTabVisible, boardHasSearchQuery, boardHasActiveFilters]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resets parent AppBar Board chrome indicators on workspace unmount.
+  useEffect(() => {
+    if (!onBoardChromeStateChange) return;
+    return () => {
+      onBoardChromeStateChange({
+        active: false,
+        hasSearchQuery: false,
+        hasActiveFilters: false,
+      });
+    };
+  }, [onBoardChromeStateChange]);
 
   // Keep both pane host slots in a single stable parent tree so fold/unfold resizes and compact
   // pane switches preserve mounted state. Defer the compact thread pane's first mount until shown
@@ -600,32 +681,28 @@ export function ProjectHubWorkspace(props: {
 
   const hubPaneContent = (
     <View className="flex-1 bg-screen">
-      {!isWideSinglePane ? (
-        <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 py-2">
+      {isSplitPane ? (
+        <View className="flex-row items-center gap-2 border-b border-border-subtle bg-screen px-3 pt-1">
           <View className="min-w-0 flex-1">
-            <SegmentedControl<ProjectHubMobileTab>
+            <HubUnderlineTabBar
               options={tabOptions}
               selected={viewState.activeTab}
               onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
-              size="compact"
-              role="tab"
             />
           </View>
-          {isSplitPane ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Swap panes`}
-              hitSlop={6}
-              onPress={handleSwapSplitPanes}
-              className="size-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-card active:opacity-70"
-            >
-              <SymbolView
-                name="arrow.left.arrow.right"
-                size={14}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </Pressable>
-          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`Swap panes`}
+            hitSlop={6}
+            onPress={handleSwapSplitPanes}
+            className="mb-1 size-8 shrink-0 items-center justify-center rounded-lg border border-border-subtle bg-card active:opacity-70"
+          >
+            <SymbolView
+              name="arrow.left.arrow.right"
+              size={14}
+              tintColorClassName="accent-foreground-muted"
+            />
+          </Pressable>
         </View>
       ) : null}
       {viewState.activeTab === "overview" ? (
@@ -647,6 +724,7 @@ export function ProjectHubWorkspace(props: {
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onOpenProjectSettings={props.onOpenProjectSettings}
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
+          onOpenBoardStatus={handleOpenBoardStatus}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
         />
@@ -666,6 +744,10 @@ export function ProjectHubWorkspace(props: {
           snapshot={props.snapshot}
           boardState={boardState}
           scrollsToTop={showHubPane}
+          searchOpen={props.boardSearchOpen}
+          onSearchOpenChange={props.onBoardSearchOpenChange}
+          filterSheetOpen={props.boardFilterSheetOpen}
+          onFilterSheetOpenChange={props.onBoardFilterSheetOpenChange}
           onBoardStateChange={setBoardState}
           onSelectThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
@@ -695,10 +777,10 @@ export function ProjectHubWorkspace(props: {
     <View className="flex-1 bg-screen">
       {!isSplitPane ? (
         isWideSinglePane ? (
-          <View className="flex-row items-center gap-3 border-b border-border-subtle bg-screen px-3 py-2">
+          <View className="flex-row items-center gap-3 border-b border-border-subtle bg-screen px-3 pt-1.5">
             {/* Native iOS UISegmentedControl reports no Yoga intrinsic width; reserve explicit bounds. */}
             <View
-              className="shrink-0"
+              className="shrink-0 pb-1.5"
               style={{
                 width: Math.min(240, Math.max(196, Math.round(splitPage.contentWidth * 0.34))),
               }}
@@ -712,24 +794,31 @@ export function ProjectHubWorkspace(props: {
               />
             </View>
             <View className="min-w-0 flex-1">
-              <SegmentedControl<ProjectHubMobileTab>
+              <HubUnderlineTabBar
                 options={tabOptions}
                 selected={viewState.activeTab}
                 onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
-                size="compact"
-                role="tab"
               />
             </View>
           </View>
         ) : (
-          <View className="border-b border-border-subtle bg-screen px-4 py-2">
-            <SegmentedControl<ProjectHubCompactPane>
-              options={compactPaneOptions}
-              selected={viewState.compactPane}
-              onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
-              size="compact"
-              role="tab"
-            />
+          <View className="border-b border-border-subtle bg-screen px-3 pt-1.5">
+            <View className={showHubPane ? "pb-1" : "pb-1.5"}>
+              <SegmentedControl<ProjectHubCompactPane>
+                options={compactPaneOptions}
+                selected={viewState.compactPane}
+                onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
+                size="compact"
+                role="tab"
+              />
+            </View>
+            {showHubPane ? (
+              <HubUnderlineTabBar
+                options={tabOptions}
+                selected={viewState.activeTab}
+                onSelect={(tab) => setViewState((prev) => selectHubTab(prev, tab))}
+              />
+            ) : null}
           </View>
         )
       ) : null}

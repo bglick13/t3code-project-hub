@@ -455,7 +455,7 @@ it("expands long mobile Outbox briefs inline and opens the full scrollable Sheet
   }
 });
 
-it("renders custom project favicon and Project Settings action in Mobile ProjectHubOverviewTab", async () => {
+it("omits duplicate identity card, raw workspaceRoot, standalone Wake button, and inline Turn off card from main Overview while keeping Project settings and Turn off Hub inside Hub settings sheet", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const onOpenProjectSettings = vi.fn();
   const container = document.createElement("div");
@@ -489,12 +489,27 @@ it("renders custom project favicon and Project Settings action in Mobile Project
       );
     });
 
-    const favicon = container.querySelector('[data-testid="mobile-project-favicon"]');
-    expect(favicon?.textContent).toBe("🚀");
-    expect(container.textContent).toContain("Pangram Verify");
-    expect(container.textContent).toContain("/home/ben/pangram-internal");
+    // Main Overview no longer duplicates AppBar identity/Wake/Settings or places Turn off Hub inline.
+    expect(container.querySelector('[data-testid="mobile-project-favicon"]')).toBeNull();
+    expect(container.textContent).not.toContain("/home/ben/pangram-internal");
+    expect(container.textContent).not.toContain("Wake Coordinator");
+    expect(container.textContent).not.toContain("Turn off Project Hub");
 
-    const settingsBtn = container.querySelector<HTMLButtonElement>(
+    // Opening the Hub settings sheet exposes both Project settings and Turn off Project Hub.
+    const hubSettingsRow = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Hub settings"]',
+    );
+    expect(hubSettingsRow).not.toBeNull();
+    act(() => {
+      hubSettingsRow!.click();
+    });
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Hub settings"]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet!.textContent).toContain("Turn off Project Hub");
+
+    const settingsBtn = sheet!.querySelector<HTMLButtonElement>(
       'button[aria-label="Project settings for Pangram Verify"]',
     );
     expect(settingsBtn).not.toBeNull();
@@ -844,16 +859,20 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
       );
     });
 
-    // Review policy sits behind Advanced settings, which summarize it while collapsed.
+    // Review policy sits inside the Hub settings sheet, summarized on the collapsed entry row.
     expect(container.textContent).not.toContain("Review policy");
     expect(container.textContent).toContain("Balanced · Max 2 review rounds");
     act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Advanced settings"]')!.click();
+      container.querySelector<HTMLButtonElement>('button[aria-label="Hub settings"]')!.click();
     });
-    expect(container.textContent).toContain("Review policy");
-    expect(container.textContent).toContain("Max 2");
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Hub settings"]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet!.textContent).toContain("Review policy");
+    expect(sheet!.textContent).toContain("Max 2");
 
-    const increaseBtn = Array.from(container.querySelectorAll("button")).find(
+    const increaseBtn = Array.from(sheet!.querySelectorAll("button")).find(
       (btn) => btn.getAttribute("aria-label") === "Increase max review rounds",
     );
     expect(increaseBtn).toBeDefined();
@@ -868,12 +887,13 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
       },
     });
 
-    const escalateChip = Array.from(container.querySelectorAll("button")).find((btn) =>
-      btn.textContent?.includes("Escalate unresolved P1: On"),
+    const escalateSwitch = sheet!.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Escalate unresolved P1"]',
     );
-    expect(escalateChip).toBeDefined();
+    expect(escalateSwitch).not.toBeNull();
+    expect(escalateSwitch!.getAttribute("aria-checked")).toBe("true");
     await act(async () => {
-      escalateChip!.click();
+      escalateSwitch!.click();
     });
     expect(updateConfigSpy).toHaveBeenCalledWith({
       environmentId: ENV_ID,
@@ -962,8 +982,8 @@ const typeInto = (scope: ParentNode, label: string, value: string) => {
   });
 };
 
-it("keeps Advanced settings collapsed by default while still showing active suppression", async () => {
-  const base = makeSnapshot("Advanced settings test");
+it("keeps Hub settings inside a native Sheet by default while summarizing active suppression on the entry row", async () => {
+  const base = makeSnapshot("Hub settings test");
   await withOverview(
     {
       ...base,
@@ -973,19 +993,26 @@ it("keeps Advanced settings collapsed by default while still showing active supp
       },
     },
     async (container) => {
-      const toggle = byLabel(container, "Advanced settings")!;
+      const toggle = byLabel(container, "Hub settings")!;
       expect(container.textContent).not.toContain("Politeness & DND");
       expect(container.textContent).not.toContain("Review policy");
+      expect(container.textContent).not.toContain("Turn off Project Hub");
       expect(toggle.textContent).toContain(
         `Balanced · Max ${DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds} review rounds`,
       );
       expect(toggle.textContent).toContain("DND active");
 
       await press(toggle);
-      expect(container.textContent).toContain("Politeness & DND");
-      expect(container.textContent).toContain("Review policy");
+      const sheet = container.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Hub settings"]',
+      );
+      expect(sheet).not.toBeNull();
+      expect(sheet!.textContent).toContain("Politeness & DND");
+      expect(sheet!.textContent).toContain("Review policy");
+      expect(sheet!.textContent).toContain("Turn off Project Hub");
 
-      await press(toggle);
+      await press(byText(sheet!, "Close sheet"));
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
       expect(container.textContent).not.toContain("Politeness & DND");
     },
   );
@@ -1379,6 +1406,7 @@ function makeWorkerThread(
 it("places Outbox and Active threads directly under metrics before Project Goal, hides Jump to Coordinator, and supports tapping Workers and active workers", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const onOpenThreads = vi.fn();
+  const onOpenBoardStatus = vi.fn();
   const onOpenThread = vi.fn();
   const waitingWorker = makeWorkerThread({
     id: ThreadId.make("worker-waiting"),
@@ -1419,6 +1447,7 @@ it("places Outbox and Active threads directly under metrics before Project Goal,
           activeWorkerCount={2}
           paneWidth={669}
           onOpenThreads={onOpenThreads}
+          onOpenBoardStatus={onOpenBoardStatus}
           onOpenThread={onOpenThread}
           onOpenArtifact={() => {}}
         />,
@@ -1446,10 +1475,16 @@ it("places Outbox and Active threads directly under metrics before Project Goal,
     );
     expect(widePairRow).toBeDefined();
 
-    // Tapping Workers metric and "All 2 →" both open the Threads tab.
+    // Tapping Workers metric and "All 2 →" both open the Threads tab; Ready/In flight/Blocked open filtered Board views.
     await press(byLabel(container, "Workers: 2"));
     await press(byLabel(container, "All 2 threads"));
     expect(onOpenThreads).toHaveBeenCalledTimes(2);
+    await press(byLabel(container, "Ready: 0"));
+    await press(byLabel(container, "In flight: 0"));
+    await press(byLabel(container, "Blocked: 0"));
+    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(1, "ready");
+    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(2, "claimed");
+    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(3, "blocked");
 
     // Tapping an active worker opens it in place.
     await press(byLabel(container, "Approve release notes"));
@@ -1474,9 +1509,11 @@ it("places Outbox and Active threads directly under metrics before Project Goal,
     });
     expect(container.textContent).toContain("All caught up · 0 unread");
     expect(container.textContent).toContain("No active worker threads");
-    // Large Dynamic Type wraps the 4-up metric strip into a 2x2 grid.
+    // Large Dynamic Type wraps the grouped 4-up summary bar into a 2x2 grid.
     const largeMetricRow = [...container.querySelectorAll('[data-rn="view"]')].find(
-      (el) => el.getAttribute("data-class") === "flex-row flex-wrap gap-2",
+      (el) =>
+        el.getAttribute("data-class") ===
+        "flex-row flex-wrap overflow-hidden rounded-2xl border border-border-subtle bg-card",
     );
     expect(largeMetricRow).toBeDefined();
   } finally {

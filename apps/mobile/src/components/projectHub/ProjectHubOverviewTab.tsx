@@ -47,7 +47,6 @@ import { useEnvironmentServerConfig } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ProjectFavicon } from "../ProjectFavicon";
 import { ProviderIcon } from "../ProviderIcon";
 import { StatusPill } from "../StatusPill";
 import { SymbolView } from "../ui/AppSymbol";
@@ -57,8 +56,10 @@ import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { SelectionRow } from "../ui/SelectionRow";
 import { Sheet } from "../ui/Sheet";
+import { ThemedSwitch } from "../ui/ThemedSwitch";
 import { OutboxQuestionChoices } from "./OutboxQuestion";
 import { ProjectHubAutomationsSection } from "./ProjectHubAutomationsSection";
+import type { ProjectHubBoardStatusFilter } from "./projectHubLayout";
 import { requestDisableProjectHub } from "./projectHubLifecycle";
 import {
   applyCoordinatorModelOptionChange,
@@ -129,6 +130,7 @@ export function ProjectHubOverviewTab(props: {
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onOpenProjectSettings?: (() => void) | undefined;
   readonly onOpenThreads?: (() => void) | undefined;
+  readonly onOpenBoardStatus?: ((statusFilter: ProjectHubBoardStatusFilter) => void) | undefined;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
@@ -163,7 +165,6 @@ export function ProjectHubOverviewTab(props: {
   const canDisableHub = useAtomValue(
     serverEnvironment.projectHubDisable.permissionAtom(environmentId),
   );
-  const canWake = useAtomValue(serverEnvironment.projectHubWake.permissionAtom(environmentId));
   const canMarkOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxMarkRead.permissionAtom(environmentId),
   );
@@ -206,8 +207,7 @@ export function ProjectHubOverviewTab(props: {
   const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
   const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [waking, setWaking] = useState(false);
+  const [hubSettingsOpen, setHubSettingsOpen] = useState(false);
   const [disablingHub, setDisablingHub] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [outboxHistoryRetryNonce, setOutboxHistoryRetryNonce] = useState(0);
@@ -285,9 +285,6 @@ export function ProjectHubOverviewTab(props: {
     reportFailure: false,
   });
   const disableHub = useAtomCommand(serverEnvironment.projectHubDisable, {
-    reportFailure: false,
-  });
-  const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake, {
     reportFailure: false,
   });
   const listOutbox = useAtomCommand(serverEnvironment.projectHubOutboxList, {
@@ -960,24 +957,6 @@ export function ProjectHubOverviewTab(props: {
     }
   };
 
-  const handleWake = async () => {
-    setWaking(true);
-    const result = await wakeCoordinator({
-      environmentId,
-      input: {
-        projectId,
-        reason: "Manual wake from mobile Project Hub",
-      },
-    });
-    setWaking(false);
-    if (result._tag !== "Success") {
-      Dialog.alert(
-        gt`Failed to wake coordinator`,
-        formatEnvironmentQueryError(result.cause, resolveMessage),
-      );
-    }
-  };
-
   const applyOutboxMessageUpdate = (updated: ProjectOutboxMessage) => {
     outboxMutationSeqRef.current += 1;
     localOutboxUpdatesRef.current.set(updated.id, {
@@ -1408,9 +1387,46 @@ export function ProjectHubOverviewTab(props: {
     </View>
   );
 
-  const metricTileClassName = largeText
-    ? "w-[48%] grow gap-0.5 rounded-xl border border-border-subtle bg-card px-3 py-2"
-    : "min-w-0 flex-1 gap-0.5 rounded-xl border border-border-subtle bg-card px-2.5 py-2";
+  const quietHoursWindowLabel = `${formatQuietHour(serverQuietHours?.startHour ?? 22)}–${formatQuietHour(serverQuietHours?.endHour ?? 7)}${serverQuietHours?.timezone ? ` (${serverQuietHours.timezone})` : snapshot.serverTimeZone ? ` (${snapshot.serverTimeZone})` : ""}`;
+
+  const summaryCells: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly count: number;
+    readonly accessibilityLabel: string;
+    readonly danger?: boolean;
+    readonly onPress?: (() => void) | undefined;
+  }> = [
+    {
+      key: "workers",
+      label: gt`Workers`,
+      count: props.activeWorkerCount,
+      accessibilityLabel: gt`Workers: ${{ count: props.activeWorkerCount }}`,
+      onPress: props.onOpenThreads,
+    },
+    {
+      key: "ready",
+      label: gt({ context: "board task status" })`Ready`,
+      count: readyTaskCount,
+      accessibilityLabel: gt`Ready: ${{ count: readyTaskCount }}`,
+      onPress: props.onOpenBoardStatus ? () => props.onOpenBoardStatus?.("ready") : undefined,
+    },
+    {
+      key: "claimed",
+      label: gt`In flight`,
+      count: claimedTaskCount,
+      accessibilityLabel: gt`In flight: ${{ count: claimedTaskCount }}`,
+      onPress: props.onOpenBoardStatus ? () => props.onOpenBoardStatus?.("claimed") : undefined,
+    },
+    {
+      key: "blocked",
+      label: gt({ context: "board task status" })`Blocked`,
+      count: blockedTaskCount,
+      accessibilityLabel: gt`Blocked: ${{ count: blockedTaskCount }}`,
+      danger: blockedTaskCount > 0,
+      onPress: props.onOpenBoardStatus ? () => props.onOpenBoardStatus?.("blocked") : undefined,
+    },
+  ];
 
   return (
     <ScrollView
@@ -1419,44 +1435,6 @@ export function ProjectHubOverviewTab(props: {
       keyboardShouldPersistTaps="handled"
       scrollsToTop={props.scrollsToTop ?? true}
     >
-      {props.project ? (
-        <View className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-3.5 py-3">
-          <ProjectFavicon
-            environmentId={props.project.environmentId}
-            projectTitle={props.project.title}
-            workspaceRoot={props.project.workspaceRoot}
-            faviconPath={props.project.faviconPath}
-            projectIcon={props.project.projectIcon}
-            size={32}
-          />
-          <View className="min-w-0 flex-1 gap-0.5">
-            <Text
-              textRole="footnote"
-              numberOfLines={1}
-              className="font-t3-semibold text-foreground"
-            >
-              {props.project.title}
-            </Text>
-            <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-              {props.project.workspaceRoot}
-            </Text>
-          </View>
-          {props.onOpenProjectSettings ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={gt`Project settings for ${{ project: props.project.title }}`}
-              onPress={props.onOpenProjectSettings}
-              className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1.5 active:opacity-70"
-            >
-              <SymbolView name="gearshape" size={13} tintColorClassName="accent-foreground-muted" />
-              <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                <T>Settings</T>
-              </Text>
-            </Pressable>
-          ) : null}
-        </View>
-      ) : null}
-
       {catchUpBrief !== null ? (
         <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
           <View className="flex-row items-center justify-between gap-2">
@@ -1629,81 +1607,46 @@ export function ProjectHubOverviewTab(props: {
         </View>
       ) : null}
 
-      <View className="flex-row flex-wrap gap-2">
-        <Button
-          label={waking ? gt`Waking…` : gt`Wake Coordinator`}
-          icon="bolt.circle"
-          tone="primary"
-          size="compact"
-          disabled={!canWake || waking}
-          loading={waking}
-          onPress={() => void handleWake()}
-        />
-      </View>
-
-      <View className={largeText ? "flex-row flex-wrap gap-2" : "flex-row gap-2"}>
-        {props.onOpenThreads ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Workers: ${{ count: props.activeWorkerCount }}`}
-            onPress={props.onOpenThreads}
-            className={`${metricTileClassName} active:opacity-70`}
-          >
-            <View className="flex-row items-center justify-between gap-1">
-              <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-                <T>Workers</T>
+      <View
+        className={
+          largeText
+            ? "flex-row flex-wrap overflow-hidden rounded-2xl border border-border-subtle bg-card"
+            : "flex-row overflow-hidden rounded-2xl border border-border-subtle bg-card"
+        }
+      >
+        {summaryCells.map((cell, index) => {
+          const dividerClass = largeText
+            ? `${index % 2 === 0 ? "border-r border-border-subtle " : ""}${index >= 2 ? "border-t border-border-subtle " : ""}w-1/2`
+            : `${index > 0 ? "border-l border-border-subtle " : ""}min-w-0 flex-1`;
+          return (
+            <Pressable
+              key={cell.key}
+              accessibilityRole="button"
+              accessibilityLabel={cell.accessibilityLabel}
+              disabled={cell.onPress === undefined}
+              onPress={cell.onPress}
+              className={`${dividerClass} items-center justify-center gap-0.5 px-2 py-2.5 active:bg-subtle/60`}
+            >
+              <Text
+                textRole="title"
+                className={
+                  cell.danger
+                    ? "font-t3-bold text-danger-foreground"
+                    : "font-t3-bold text-foreground"
+                }
+              >
+                {cell.count}
               </Text>
-              <SymbolView
-                name="chevron.right"
-                size={10}
-                tintColorClassName="accent-foreground-muted"
-              />
-            </View>
-            <Text textRole="title" className="font-t3-bold text-foreground">
-              {props.activeWorkerCount}
-            </Text>
-          </Pressable>
-        ) : (
-          <View className={metricTileClassName}>
-            <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-              <T>Workers</T>
-            </Text>
-            <Text textRole="title" className="font-t3-bold text-foreground">
-              {props.activeWorkerCount}
-            </Text>
-          </View>
-        )}
-        <View className={metricTileClassName}>
-          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-            <T>Ready</T>
-          </Text>
-          <Text textRole="title" className="font-t3-bold text-foreground">
-            {readyTaskCount}
-          </Text>
-        </View>
-        <View className={metricTileClassName}>
-          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-            <T>In flight</T>
-          </Text>
-          <Text textRole="title" className="font-t3-bold text-foreground">
-            {claimedTaskCount}
-          </Text>
-        </View>
-        <View className={metricTileClassName}>
-          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-            <T>Blocked</T>
-          </Text>
-          <Text
-            textRole="title"
-            className={
-              blockedTaskCount > 0
-                ? "font-t3-bold text-danger-foreground"
-                : "font-t3-bold text-foreground"
-            }
-          >
-            {blockedTaskCount}
-          </Text>
-        </View>
+              <Text
+                textRole="caption"
+                numberOfLines={1}
+                className={cell.danger ? "text-danger-foreground" : "text-foreground-muted"}
+              >
+                {cell.label}
+              </Text>
+            </Pressable>
+          );
+        })}
       </View>
 
       <View className={isWidePane ? "flex-row items-start gap-3" : "gap-4"}>
@@ -1996,126 +1939,147 @@ export function ProjectHubOverviewTab(props: {
         snapshot={snapshot}
       />
 
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={gt`Advanced settings`}
-        accessibilityState={{ expanded: advancedOpen }}
-        onPress={() => setAdvancedOpen((open) => !open)}
-        className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card px-4 py-3 active:opacity-70"
-      >
-        <SymbolView name="gearshape" size={16} tintColorClassName="accent-foreground-muted" />
-        <View className="min-w-0 flex-1 gap-0.5">
-          <Text textRole="footnote" className="font-t3-semibold text-foreground">
-            <T>Advanced settings</T>
-          </Text>
-          <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-            {gt`${{ mode: attentionModeLabel }} · Max ${{ rounds: serverReviewPolicy.maxRounds }} review rounds`}
-          </Text>
-        </View>
-        {suppressionPill !== null ? <StatusPill {...suppressionPill} size="compact" /> : null}
-        <SymbolView
-          name={advancedOpen ? "chevron.down" : "chevron.right"}
-          size={13}
-          tintColorClassName="accent-chevron"
-        />
-      </Pressable>
+      <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Hub settings`}
+          onPress={() => setHubSettingsOpen(true)}
+          className="flex-row items-center gap-3 px-4 py-3 active:bg-subtle/60"
+        >
+          <SymbolView name="gearshape" size={16} tintColorClassName="accent-foreground-muted" />
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Hub settings</T>
+            </Text>
+            <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
+              {gt`${{ mode: attentionModeLabel }} · Max ${{ rounds: serverReviewPolicy.maxRounds }} review rounds`}
+            </Text>
+          </View>
+          {suppressionPill !== null ? <StatusPill {...suppressionPill} size="compact" /> : null}
+          <SymbolView name="chevron.right" size={13} tintColorClassName="accent-chevron" />
+        </Pressable>
+      </View>
 
-      {advancedOpen ? (
-        <>
-          <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
-            <View className="flex-row items-center justify-between gap-2">
-              <View className="flex-row items-center gap-2">
-                <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
-                <Text textRole="footnote" className="font-t3-semibold text-foreground">
+      {hubSettingsOpen ? (
+        <Sheet
+          title={gt`Hub settings`}
+          dismissDisabled={savingAttention || savingReviewPolicy || disablingHub}
+          onClose={() => setHubSettingsOpen(false)}
+        >
+          <ScrollView
+            className="flex-1 bg-sheet"
+            contentContainerClassName="gap-5 px-4 py-4 pb-12"
+            contentInsetAdjustmentBehavior="automatic"
+            keyboardShouldPersistTaps="handled"
+          >
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between gap-2 px-2">
+                <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
                   <T>Politeness & DND</T>
                 </Text>
+                {suppressionPill !== null ? (
+                  <StatusPill {...suppressionPill} size="compact" />
+                ) : null}
               </View>
-              {suppressionPill !== null ? <StatusPill {...suppressionPill} size="compact" /> : null}
-            </View>
 
-            <View className="flex-row flex-wrap gap-1.5">
-              {ATTENTION_MODES.map((entry) => (
-                <Chip
-                  key={entry.value}
-                  label={resolveMessage(entry.label)}
-                  size="small"
-                  selected={serverAttention.mode === entry.value}
-                  disabled={!canUpdateConfig || savingAttention || config === null}
-                  onPress={() => void handleAttentionModeChange(entry.value)}
-                />
-              ))}
-            </View>
+              <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                <View className="gap-2.5 px-4 py-3">
+                  <Text textRole="footnote" className="font-t3-medium text-foreground">
+                    <T>Alert cadence</T>
+                  </Text>
+                  <View className="flex-row flex-wrap gap-1.5">
+                    {ATTENTION_MODES.map((entry) => (
+                      <Chip
+                        key={entry.value}
+                        label={resolveMessage(entry.label)}
+                        size="small"
+                        selected={serverAttention.mode === entry.value}
+                        disabled={!canUpdateConfig || savingAttention || config === null}
+                        onPress={() => void handleAttentionModeChange(entry.value)}
+                      />
+                    ))}
+                  </View>
+                </View>
 
-            <View className="flex-row flex-wrap items-center gap-2">
-              <Chip
-                label={suppression.manualDndEnabled ? gt`DND: On` : gt`DND: Off`}
-                icon="moon"
-                size="small"
-                selected={suppression.manualDndEnabled}
-                disabled={!canUpdateConfig || savingAttention || config === null}
-                onPress={() => void handleToggleDnd()}
-              />
-              <Chip
-                label={serverQuietHours?.enabled ? gt`Quiet hours: On` : gt`Quiet hours: Off`}
-                icon="clock"
-                size="small"
-                selected={serverQuietHours?.enabled === true}
-                disabled={!canUpdateConfig || savingAttention || config === null}
-                onPress={() => void handleToggleQuietHours()}
-              />
-              {suppression.paused && canUpdateConfig ? (
-                <Chip
-                  label={
-                    suppression.pausedReason === "quiet_hours"
-                      ? gt`Re-enable Quiet Hours`
-                      : gt`Re-enable DND`
-                  }
-                  icon="checkmark.circle"
-                  size="small"
-                  disabled={savingAttention}
-                  onPress={() => void handleResumeSuppression()}
-                />
-              ) : null}
-            </View>
+                <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3">
+                  <Text
+                    textRole="footnote"
+                    className="min-w-0 flex-1 font-t3-medium text-foreground"
+                  >
+                    <T>Do Not Disturb</T>
+                  </Text>
+                  <ThemedSwitch
+                    accessibilityLabel={gt`Do Not Disturb`}
+                    value={suppression.manualDndEnabled}
+                    disabled={!canUpdateConfig || savingAttention || config === null}
+                    onValueChange={() => void handleToggleDnd()}
+                  />
+                </View>
 
-            <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
-              <View className="flex-row items-center justify-between gap-2">
-                <Text textRole="caption" className="flex-1 text-foreground-muted">
-                  <T>
-                    Quiet hours:{" "}
-                    <Var>
-                      {`${formatQuietHour(serverQuietHours?.startHour ?? 22)}–${formatQuietHour(serverQuietHours?.endHour ?? 7)}${serverQuietHours?.timezone ? ` (${serverQuietHours.timezone})` : snapshot.serverTimeZone ? ` (${snapshot.serverTimeZone})` : ""}`}
-                    </Var>
-                  </T>
-                </Text>
+                {suppression.paused && canUpdateConfig ? (
+                  <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-2.5">
+                    <Chip
+                      label={
+                        suppression.pausedReason === "quiet_hours"
+                          ? gt`Re-enable Quiet Hours`
+                          : gt`Re-enable DND`
+                      }
+                      icon="checkmark.circle"
+                      size="small"
+                      disabled={savingAttention}
+                      onPress={() => void handleResumeSuppression()}
+                    />
+                  </View>
+                ) : null}
+
+                <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3">
+                  <View className="min-w-0 flex-1 gap-0.5">
+                    <Text textRole="footnote" className="font-t3-medium text-foreground">
+                      <T>Quiet hours</T>
+                    </Text>
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {quietHoursWindowLabel}
+                    </Text>
+                  </View>
+                  <ThemedSwitch
+                    accessibilityLabel={gt`Quiet hours`}
+                    value={serverQuietHours?.enabled === true}
+                    disabled={!canUpdateConfig || savingAttention || config === null}
+                    onValueChange={() => void handleToggleQuietHours()}
+                  />
+                </View>
+
                 {canUpdateConfig && !editingQuietHours ? (
                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={gt`Edit quiet hours`}
                     disabled={savingAttention || config === null}
                     onPress={() => setEditingQuietHours(true)}
-                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+                    className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3 active:bg-subtle/60"
                   >
-                    <SymbolView
-                      name="pencil"
-                      size={12}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                    <Text textRole="caption" className="font-t3-medium text-foreground-muted">
-                      <T>Edit</T>
+                    <Text textRole="footnote" className="font-t3-medium text-foreground">
+                      <T>Schedule</T>
                     </Text>
+                    <View className="flex-row items-center gap-1.5">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {quietHoursWindowLabel}
+                      </Text>
+                      <SymbolView
+                        name="chevron.right"
+                        size={13}
+                        tintColorClassName="accent-chevron"
+                      />
+                    </View>
                   </Pressable>
                 ) : null}
-              </View>
 
-              {editingQuietHours ? (
-                <View className="gap-2.5 pt-1">
-                  <View className="flex-row flex-wrap gap-2">
-                    <View className="min-w-[120px] flex-1 gap-1">
-                      <Text textRole="caption" className="text-foreground-muted">
+                {editingQuietHours ? (
+                  <>
+                    <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-2.5">
+                      <Text textRole="footnote" className="font-t3-medium text-foreground">
                         <T>Start hour</T>
                       </Text>
-                      <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                      <View className="flex-row items-center gap-2">
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={gt`Decrease quiet hours start`}
@@ -2127,7 +2091,10 @@ export function ProjectHubOverviewTab(props: {
                             -
                           </Text>
                         </Pressable>
-                        <Text textRole="footnote" className="font-t3-medium text-foreground">
+                        <Text
+                          textRole="footnote"
+                          className="min-w-[54px] text-center font-t3-medium text-foreground"
+                        >
                           {formatQuietHour(quietStartDraft)}
                         </Text>
                         <Pressable
@@ -2144,11 +2111,11 @@ export function ProjectHubOverviewTab(props: {
                       </View>
                     </View>
 
-                    <View className="min-w-[120px] flex-1 gap-1">
-                      <Text textRole="caption" className="text-foreground-muted">
+                    <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-2.5">
+                      <Text textRole="footnote" className="font-t3-medium text-foreground">
                         <T>End hour</T>
                       </Text>
-                      <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                      <View className="flex-row items-center gap-2">
                         <Pressable
                           accessibilityRole="button"
                           accessibilityLabel={gt`Decrease quiet hours end`}
@@ -2160,7 +2127,10 @@ export function ProjectHubOverviewTab(props: {
                             -
                           </Text>
                         </Pressable>
-                        <Text textRole="footnote" className="font-t3-medium text-foreground">
+                        <Text
+                          textRole="footnote"
+                          className="min-w-[54px] text-center font-t3-medium text-foreground"
+                        >
                           {formatQuietHour(quietEndDraft)}
                         </Text>
                         <Pressable
@@ -2176,201 +2146,236 @@ export function ProjectHubOverviewTab(props: {
                         </Pressable>
                       </View>
                     </View>
-                  </View>
 
-                  <View className="gap-1">
-                    <Text textRole="caption" className="text-foreground-muted">
-                      <T>Timezone (optional)</T>
-                    </Text>
-                    <AppTextInput
-                      accessibilityLabel={gt`Quiet hours timezone`}
-                      value={quietTimezoneDraft}
-                      onChangeText={setQuietTimezoneDraft}
-                      placeholder={snapshot.serverTimeZone ?? gt`Server local`}
-                      autoCapitalize="none"
-                      autoCorrect={false}
-                    />
-                  </View>
+                    <View className="gap-2 border-t border-border-subtle px-4 py-3">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        <T>Timezone (optional)</T>
+                      </Text>
+                      <AppTextInput
+                        accessibilityLabel={gt`Quiet hours timezone`}
+                        value={quietTimezoneDraft}
+                        onChangeText={setQuietTimezoneDraft}
+                        placeholder={snapshot.serverTimeZone ?? gt`Server local`}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                      />
 
-                  {!quietRangeValid ? (
-                    <Text textRole="caption" className="text-danger-foreground">
-                      <T>Start and end hours must be different.</T>
-                    </Text>
-                  ) : null}
-                  {!quietTimezoneValid ? (
-                    <Text textRole="caption" className="text-danger-foreground">
-                      <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
-                    </Text>
-                  ) : null}
+                      {!quietRangeValid ? (
+                        <Text textRole="caption" className="text-danger-foreground">
+                          <T>Start and end hours must be different.</T>
+                        </Text>
+                      ) : null}
+                      {!quietTimezoneValid ? (
+                        <Text textRole="caption" className="text-danger-foreground">
+                          <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                        </Text>
+                      ) : null}
 
-                  <View className="flex-row justify-end gap-2">
-                    <Button
-                      label={gt`Cancel`}
-                      tone="secondary"
-                      size="compact"
-                      onPress={() => {
-                        setQuietHoursEnabledDraft(quietHoursBaseline?.enabled ?? false);
-                        setQuietStartDraft(quietHoursBaseline?.startHour ?? 22);
-                        setQuietEndDraft(quietHoursBaseline?.endHour ?? 7);
-                        setQuietTimezoneDraft(quietHoursBaseline?.timezone ?? "");
-                        setEditingQuietHours(false);
-                      }}
-                    />
-                    <Button
-                      label={savingAttention ? gt`Saving…` : gt`Save`}
-                      tone="primary"
-                      size="compact"
-                      disabled={
-                        savingAttention ||
-                        !quietHoursDirty ||
-                        !quietRangeValid ||
-                        !quietTimezoneValid
-                      }
-                      loading={savingAttention}
-                      onPress={() => void handleSaveQuietHours()}
-                    />
-                  </View>
-                </View>
-              ) : null}
+                      <View className="flex-row justify-end gap-2 pt-1">
+                        <Button
+                          label={gt`Cancel`}
+                          tone="secondary"
+                          size="compact"
+                          onPress={() => {
+                            setQuietHoursEnabledDraft(quietHoursBaseline?.enabled ?? false);
+                            setQuietStartDraft(quietHoursBaseline?.startHour ?? 22);
+                            setQuietEndDraft(quietHoursBaseline?.endHour ?? 7);
+                            setQuietTimezoneDraft(quietHoursBaseline?.timezone ?? "");
+                            setEditingQuietHours(false);
+                          }}
+                        />
+                        <Button
+                          label={savingAttention ? gt`Saving…` : gt`Save`}
+                          tone="primary"
+                          size="compact"
+                          disabled={
+                            savingAttention ||
+                            !quietHoursDirty ||
+                            !quietRangeValid ||
+                            !quietTimezoneValid
+                          }
+                          loading={savingAttention}
+                          onPress={() => void handleSaveQuietHours()}
+                        />
+                      </View>
+                    </View>
+                  </>
+                ) : null}
+              </View>
             </View>
-          </View>
 
-          <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
-            <View className="flex-row items-center justify-between gap-2">
-              <View className="flex-row items-center gap-2">
-                <SymbolView
-                  name="checkmark.circle"
-                  size={16}
-                  tintColorClassName="accent-foreground-muted"
-                />
-                <Text textRole="footnote" className="font-t3-semibold text-foreground">
+            <View className="gap-2">
+              <View className="flex-row items-center justify-between gap-2 px-2">
+                <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
                   <T>Review policy</T>
                 </Text>
-              </View>
-              <View className="rounded-full bg-subtle px-2 py-0.5">
-                <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                <Text textRole="caption" className="text-foreground-muted">
                   {gt({
                     context: "review policy max rounds badge",
                   })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
                 </Text>
               </View>
-            </View>
 
-            <View className="flex-row items-center justify-between gap-3 rounded-xl border border-border-subtle bg-screen px-3 py-2">
-              <Text textRole="caption" className="font-t3-medium text-foreground">
-                <T>Max review rounds</T>
-              </Text>
-              <View className="flex-row items-center gap-2">
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt`Decrease max review rounds`}
-                  disabled={
-                    !canUpdateConfig ||
-                    savingReviewPolicy ||
-                    config === null ||
-                    serverReviewPolicy.maxRounds <= 1
-                  }
-                  onPress={() => void handleStepMaxReviewRounds(-1)}
-                  className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                >
-                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                    -
+              <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                <View className="flex-row items-center justify-between gap-3 px-4 py-3">
+                  <Text textRole="footnote" className="font-t3-medium text-foreground">
+                    <T>Max review rounds</T>
                   </Text>
-                </Pressable>
-                <Text
-                  textRole="footnote"
-                  className="min-w-[24px] text-center font-t3-semibold text-foreground"
-                >
-                  {serverReviewPolicy.maxRounds}
-                </Text>
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={gt`Increase max review rounds`}
-                  disabled={
-                    !canUpdateConfig ||
-                    savingReviewPolicy ||
-                    config === null ||
-                    serverReviewPolicy.maxRounds >= MAX_PROJECT_HUB_REVIEW_ROUNDS
-                  }
-                  onPress={() => void handleStepMaxReviewRounds(1)}
-                  className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
-                >
-                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                    +
+                  <View className="flex-row items-center gap-2">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Decrease max review rounds`}
+                      disabled={
+                        !canUpdateConfig ||
+                        savingReviewPolicy ||
+                        config === null ||
+                        serverReviewPolicy.maxRounds <= 1
+                      }
+                      onPress={() => void handleStepMaxReviewRounds(-1)}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        -
+                      </Text>
+                    </Pressable>
+                    <Text
+                      textRole="footnote"
+                      className="min-w-[24px] text-center font-t3-semibold text-foreground"
+                    >
+                      {serverReviewPolicy.maxRounds}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt`Increase max review rounds`}
+                      disabled={
+                        !canUpdateConfig ||
+                        savingReviewPolicy ||
+                        config === null ||
+                        serverReviewPolicy.maxRounds >= MAX_PROJECT_HUB_REVIEW_ROUNDS
+                      }
+                      onPress={() => void handleStepMaxReviewRounds(1)}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        +
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <View className="flex-row items-center justify-between gap-3 border-t border-border-subtle px-4 py-3">
+                  <Text
+                    textRole="footnote"
+                    className="min-w-0 flex-1 font-t3-medium text-foreground"
+                  >
+                    <T>Escalate unresolved P1</T>
                   </Text>
-                </Pressable>
+                  <ThemedSwitch
+                    accessibilityLabel={gt`Escalate unresolved P1`}
+                    value={serverReviewPolicy.escalateUnresolvedP1}
+                    disabled={!canUpdateConfig || savingReviewPolicy || config === null}
+                    onValueChange={() => void handleToggleEscalateUnresolvedP1()}
+                  />
+                </View>
               </View>
             </View>
 
-            <View className="flex-row flex-wrap items-center gap-2">
-              <Chip
-                label={
-                  serverReviewPolicy.escalateUnresolvedP1
-                    ? gt`Escalate unresolved P1: On`
-                    : gt`Escalate unresolved P1: Off`
-                }
-                icon="exclamationmark.triangle"
-                size="small"
-                selected={serverReviewPolicy.escalateUnresolvedP1}
-                disabled={!canUpdateConfig || savingReviewPolicy || config === null}
-                onPress={() => void handleToggleEscalateUnresolvedP1()}
-              />
-            </View>
-          </View>
-        </>
-      ) : null}
+            {props.onOpenProjectSettings || canDisableHub ? (
+              <View className="gap-2">
+                <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+                  {props.onOpenProjectSettings ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={
+                        props.project
+                          ? gt`Project settings for ${{ project: props.project.title }}`
+                          : gt`Project settings`
+                      }
+                      onPress={() => {
+                        setHubSettingsOpen(false);
+                        props.onOpenProjectSettings?.();
+                      }}
+                      className="flex-row items-center justify-between gap-3 px-4 py-3 active:bg-subtle/60"
+                    >
+                      <View className="flex-row items-center gap-2.5">
+                        <SymbolView
+                          name="gearshape"
+                          size={16}
+                          tintColorClassName="accent-foreground-muted"
+                        />
+                        <Text textRole="footnote" className="font-t3-medium text-foreground">
+                          <T>Project settings</T>
+                        </Text>
+                      </View>
+                      <SymbolView
+                        name="chevron.right"
+                        size={13}
+                        tintColorClassName="accent-chevron"
+                      />
+                    </Pressable>
+                  ) : null}
 
-      {canDisableHub ? (
-        <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
-          <View className="flex-row items-center gap-2">
-            <SymbolView name="slash.circle" size={17} tintColorClassName="accent-foreground" />
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              <T>Turn off Project Hub</T>
-            </Text>
-          </View>
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>
-              Stop Coordinator wakes and scheduled timers for this project. All Memory, Board,
-              Artifacts, and settings stay intact so you can turn it back on anytime.
-            </T>
-          </Text>
-          <View className="flex-row">
-            <Button
-              label={disablingHub ? gt`Turning off…` : gt`Turn off Hub`}
-              icon="slash.circle"
-              tone="danger"
-              size="compact"
-              disabled={disablingHub}
-              loading={disablingHub}
-              onPress={() => {
-                requestDisableProjectHub({
-                  environmentId,
-                  projectId,
-                  canDisable: canDisableHub,
-                  disabling: disablingHub,
-                  config,
-                  confirm: (onConfirm) => {
-                    Dialog.confirm({
-                      title: gt`Turn off Project Hub?`,
-                      message: gt`Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.`,
-                      confirmText: gt`Turn off Hub`,
-                      destructive: true,
-                      onConfirm,
-                    });
-                  },
-                  setDisabling: setDisablingHub,
-                  disableHub,
-                  onError: (cause) => {
-                    Dialog.alert(
-                      gt`Failed to turn off Project Hub`,
-                      formatEnvironmentQueryError(cause, resolveMessage),
-                    );
-                  },
-                });
-              }}
-            />
-          </View>
-        </View>
+                  {canDisableHub ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={disablingHub ? gt`Turning off…` : gt`Turn off Hub`}
+                      disabled={disablingHub}
+                      onPress={() => {
+                        requestDisableProjectHub({
+                          environmentId,
+                          projectId,
+                          canDisable: canDisableHub,
+                          disabling: disablingHub,
+                          config,
+                          confirm: (onConfirm) => {
+                            Dialog.confirm({
+                              title: gt`Turn off Project Hub?`,
+                              message: gt`Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.`,
+                              confirmText: gt`Turn off Hub`,
+                              destructive: true,
+                              onConfirm,
+                            });
+                          },
+                          setDisabling: setDisablingHub,
+                          disableHub,
+                          onError: (cause) => {
+                            Dialog.alert(
+                              gt`Failed to turn off Project Hub`,
+                              formatEnvironmentQueryError(cause, resolveMessage),
+                            );
+                          },
+                        });
+                      }}
+                      className={
+                        props.onOpenProjectSettings
+                          ? "flex-row items-center gap-2.5 border-t border-border-subtle px-4 py-3.5 active:bg-subtle/60"
+                          : "flex-row items-center gap-2.5 px-4 py-3.5 active:bg-subtle/60"
+                      }
+                    >
+                      <SymbolView
+                        name="slash.circle"
+                        size={16}
+                        tintColorClassName="accent-danger-foreground"
+                      />
+                      <Text textRole="footnote" className="font-t3-semibold text-danger-foreground">
+                        {disablingHub ? gt`Turning off…` : gt`Turn off Project Hub`}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </View>
+
+                {canDisableHub ? (
+                  <Text textRole="caption" className="px-2 text-foreground-muted">
+                    <T>
+                      Stop Coordinator wakes and scheduled timers for this project. All Memory,
+                      Board, Artifacts, and settings stay intact so you can turn it back on anytime.
+                    </T>
+                  </Text>
+                ) : null}
+              </View>
+            ) : null}
+          </ScrollView>
+        </Sheet>
       ) : null}
 
       {readingOutboxMessage !== null ? (
