@@ -182,30 +182,50 @@ describe("upstream delta parsers & brand anchor dry-check", () => {
     ]);
   });
 
-  it("reports brand overlay anchor health and exact drift items", () => {
+  it("reports brand overlay anchor health, exact drift items, and conflicted files distinctly", () => {
+    let readConflictedBlob = false;
     const report = evaluateBrandAnchors(
       {
         patches: [
           { file: "a.ts", find: "T3 Code", replace: "B3" },
           { file: "missing.ts", find: "x", replace: "y" },
+          { file: "conflicted.ts", find: "T3 Code", replace: "B3" },
         ],
         protect: [{ file: "a.ts", text: "PROTECTED_LITERAL" }],
-        sentinels: [{ file: "b.ts", text: "MISSING_SENTINEL" }],
+        sentinels: [
+          { file: "b.ts", text: "MISSING_SENTINEL" },
+          { file: "conflicted.ts", text: "CONFLICTED_SENTINEL" },
+        ],
       },
       (filePath) => {
+        if (filePath === "conflicted.ts") {
+          readConflictedBlob = true;
+          return "<<<<<<< trunk\nT3 Code\n=======\nT3 Code\n>>>>>>> upstream\nCONFLICTED_SENTINEL";
+        }
         if (filePath === "a.ts") return "const x = 'T3 Code'; const p = 'PROTECTED_LITERAL';";
         if (filePath === "b.ts") return "const other = 1;";
         return undefined;
       },
+      new Set(["conflicted.ts"]),
     );
 
-    expect(report.status).toBe("checked");
-    if (report.status !== "checked") return;
+    expect(readConflictedBlob).toBe(false);
+    expect(report.status).toBe("conflicted");
+    if (report.status === "skipped") return;
     expect(report.patchesOk).toBe(1);
-    expect(report.patchesTotal).toBe(2);
+    expect(report.patchesTotal).toBe(3);
     expect(report.protectOk).toBe(1);
     expect(report.sentinelsOk).toBe(0);
     expect(report.driftCount).toBe(2);
+    expect(report.conflictedCount).toBe(2);
+    expect(report.conflictedFiles).toEqual([
+      {
+        file: "conflicted.ts",
+        status: "conflicted",
+        kinds: ["patch", "sentinel"],
+        anchorCount: 2,
+      },
+    ]);
   });
 });
 
@@ -214,6 +234,7 @@ describe("runUpstreamScout against real temp git repos", () => {
     const repo = initTempRepo();
 
     writeText(repo, "apps/server/src/http.ts", "export const port = 3000;\n");
+    writeText(repo, "apps/server/src/brandTarget.ts", 'export const app = "T3 Code";\n');
     writeText(repo, "apps/web/src/Legacy.tsx", "export const legacy = 1;\n");
     writeText(repo, "apps/web/src/i18n/translations/en.json", '{\n  "a": "A"\n}\n');
     writeText(
@@ -227,7 +248,11 @@ describe("runUpstreamScout against real temp git repos", () => {
       "brand/brand.json",
       JSON.stringify({
         patches: [
-          { file: "apps/server/src/http.ts", find: "export const port = 3000;", replace: "x" },
+          {
+            file: "apps/server/src/brandTarget.ts",
+            find: 'export const app = "T3 Code";',
+            replace: "x",
+          },
         ],
         protect: [],
         sentinels: [],
@@ -236,9 +261,10 @@ describe("runUpstreamScout against real temp git repos", () => {
     git(repo, ["add", "."]);
     git(repo, ["commit", "-m", "base"]);
 
-    // Upstream branch: content conflict, delete Legacy.tsx, new workflow, new locale, new migration, security commit, drifts brand patch.
+    // Upstream branch: content conflict, delete Legacy.tsx, new workflow, new locale, new migration, security commit, drifts brand patch cleanly.
     git(repo, ["checkout", "-b", "upstream"]);
     writeText(repo, "apps/server/src/http.ts", "export const port = 4000;\n");
+    writeText(repo, "apps/server/src/brandTarget.ts", 'export const app = "T3 Code v2";\n');
     NodeFS.rmSync(NodePath.join(repo, "apps/web/src/Legacy.tsx"));
     writeText(repo, ".github/workflows/new-upstream.yml", "name: Upstream\n");
     writeText(repo, "apps/web/src/i18n/translations/it.json", '{\n  "a": "A"\n}\n');
@@ -291,6 +317,78 @@ describe("runUpstreamScout against real temp git repos", () => {
     expect(markdown).toContain("# Upstream Sync Scout (ATTENTION)");
     expect(markdown).toContain(".github/workflows/new-upstream.yml");
     expect(markdown).toContain("apps/web/src/i18n/translations/it.json");
+  });
+
+  it("reports conflicted brand-targeted files as conflicted (never false-OK or false drift), reads brand.json from trunk ref, and renders custom megaSweepMinFiles", () => {
+    const repo = initTempRepo();
+    writeText(
+      repo,
+      "apps/server/src/mcp.ts",
+      'export const name = "T3 Code";\nexport const v = 1;\n',
+    );
+    writeText(
+      repo,
+      "brand/brand.json",
+      JSON.stringify({
+        patches: [{ file: "apps/server/src/mcp.ts", find: 'name = "T3 Code"', replace: "x" }],
+        protect: [],
+        sentinels: [{ file: "apps/server/src/mcp.ts", text: '"T3 Code"' }],
+      }),
+    );
+    git(repo, ["add", "."]);
+    git(repo, ["commit", "-m", "base"]);
+
+    git(repo, ["checkout", "-b", "upstream"]);
+    writeText(
+      repo,
+      "apps/server/src/mcp.ts",
+      'export const name = "T3 Code";\nexport const v = 2;\n',
+    );
+    NodeFS.rmSync(NodePath.join(repo, "brand/brand.json"));
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-m", "upstream edits"]);
+
+    git(repo, ["checkout", "trunk"]);
+    writeText(
+      repo,
+      "apps/server/src/mcp.ts",
+      'export const name = "T3 Code";\nexport const v = 3;\n',
+    );
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-m", "fork edits"]);
+
+    // Check out upstream (where brand/brand.json does not exist in working tree) to prove ref-purity.
+    git(repo, ["checkout", "upstream"]);
+
+    const report = runUpstreamScout({
+      repoRoot: repo,
+      trunkRef: "trunk",
+      upstreamRef: "upstream",
+      fetch: false,
+      megaSweepMinFiles: 12,
+    });
+
+    expect(report.risks.megaSweepThreshold).toBe(12);
+    expect(report.risks.brandAnchors.status).toBe("conflicted");
+    if (report.risks.brandAnchors.status === "skipped") return;
+    expect(report.risks.brandAnchors.patchesOk).toBe(0);
+    expect(report.risks.brandAnchors.sentinelsOk).toBe(0);
+    expect(report.risks.brandAnchors.driftCount).toBe(0);
+    expect(report.risks.brandAnchors.conflictedCount).toBe(2);
+    expect(report.risks.brandAnchors.conflictedFiles).toEqual([
+      {
+        file: "apps/server/src/mcp.ts",
+        status: "conflicted",
+        kinds: ["patch", "sentinel"],
+        anchorCount: 2,
+      },
+    ]);
+
+    const markdown = formatScoutMarkdown(report);
+    expect(markdown).toContain("Mega-sweeps (>=12 files):");
+    expect(markdown).toContain(
+      "[conflicted] `apps/server/src/mcp.ts` (patch, sentinel, 2 anchors)",
+    );
   });
 
   it("reports a clean zero-conflict merge in a temp git repo", () => {

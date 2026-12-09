@@ -11,16 +11,9 @@
 //
 //   node scripts/projectHub/upstream-scout.ts [--upstream origin/main] [--trunk fork/main] [--fetch] [--json] [--repo <dir>]
 import * as NodeChildProcess from "node:child_process";
-import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
-import {
-  FORK_NOTICE_SOURCE,
-  readManifest,
-  type BrandLiteral,
-  type BrandManifest,
-  type BrandPatch,
-} from "./brand-overlay.ts";
+import type { BrandLiteral, BrandPatch } from "./brand-overlay.ts";
 import { isI18nCatalogPath } from "./i18n-merge-3way.ts";
 import { parseArrivedUpstreamWorkflows } from "./workflow-lockdown.ts";
 
@@ -110,9 +103,18 @@ export type BrandAnchorDrift =
       readonly reason: "missing-file" | "missing-text";
     };
 
+export type BrandAnchorKind = "patch" | "protect" | "sentinel";
+
+export interface BrandAnchorConflictedFile {
+  readonly file: string;
+  readonly status: "conflicted";
+  readonly kinds: ReadonlyArray<BrandAnchorKind>;
+  readonly anchorCount: number;
+}
+
 export type BrandAnchorReport =
   | {
-      readonly status: "checked";
+      readonly status: "checked" | "conflicted";
       readonly patchesTotal: number;
       readonly patchesOk: number;
       readonly protectTotal: number;
@@ -121,6 +123,8 @@ export type BrandAnchorReport =
       readonly sentinelsOk: number;
       readonly driftCount: number;
       readonly drifts: ReadonlyArray<BrandAnchorDrift>;
+      readonly conflictedCount: number;
+      readonly conflictedFiles: ReadonlyArray<BrandAnchorConflictedFile>;
     }
   | {
       readonly status: "skipped";
@@ -158,6 +162,7 @@ export interface UpstreamScoutReport {
     readonly orchestrator: FileDeltaSummary;
     readonly securityCommits: ReadonlyArray<CommitSummary>;
     readonly securityDocTouched: boolean;
+    readonly megaSweepThreshold: number;
     readonly megaSweeps: ReadonlyArray<MegaSweepCommit>;
     readonly brandAnchors: BrandAnchorReport;
   };
@@ -448,6 +453,7 @@ export interface BrandAnchorManifestSlice {
 export function evaluateBrandAnchors(
   manifest: BrandAnchorManifestSlice,
   readBlob: (filePath: string) => string | undefined,
+  conflictedPaths?: ReadonlySet<string>,
 ): BrandAnchorReport {
   const cache = new Map<string, string | undefined>();
   const getBlob = (filePath: string): string | undefined => {
@@ -458,11 +464,25 @@ export function evaluateBrandAnchors(
   };
 
   const drifts: Array<BrandAnchorDrift> = [];
-  let patchesOk = 0;
-  let protectOk = 0;
-  let sentinelsOk = 0;
+  const conflictedByFile = new Map<string, { kinds: Set<BrandAnchorKind>; anchorCount: number }>();
+  let conflictedCount = 0;
+  const recordConflicted = (file: string, kind: BrandAnchorKind): void => {
+    conflictedCount += 1;
+    const entry = conflictedByFile.get(file) ?? {
+      kinds: new Set<BrandAnchorKind>(),
+      anchorCount: 0,
+    };
+    entry.kinds.add(kind);
+    entry.anchorCount += 1;
+    conflictedByFile.set(file, entry);
+  };
 
+  let patchesOk = 0;
   for (const patch of manifest.patches) {
+    if (conflictedPaths?.has(patch.file)) {
+      recordConflicted(patch.file, "patch");
+      continue;
+    }
     const expected = patch.count ?? 1;
     const content = getBlob(patch.file);
     if (content === undefined) {
@@ -491,50 +511,41 @@ export function evaluateBrandAnchors(
     }
   }
 
-  for (const entry of manifest.protect) {
-    const content = getBlob(entry.file);
-    if (content === undefined) {
-      drifts.push({
-        kind: "protect",
-        file: entry.file,
-        text: entry.text,
-        reason: "missing-file",
-      });
-    } else if (content.includes(entry.text)) {
-      protectOk += 1;
-    } else {
-      drifts.push({
-        kind: "protect",
-        file: entry.file,
-        text: entry.text,
-        reason: "missing-text",
-      });
+  const checkLiterals = (
+    kind: "protect" | "sentinel",
+    entries: ReadonlyArray<BrandLiteral>,
+  ): number => {
+    let ok = 0;
+    for (const entry of entries) {
+      if (conflictedPaths?.has(entry.file)) {
+        recordConflicted(entry.file, kind);
+        continue;
+      }
+      const content = getBlob(entry.file);
+      if (content === undefined) {
+        drifts.push({ kind, file: entry.file, text: entry.text, reason: "missing-file" });
+      } else if (content.includes(entry.text)) {
+        ok += 1;
+      } else {
+        drifts.push({ kind, file: entry.file, text: entry.text, reason: "missing-text" });
+      }
     }
-  }
+    return ok;
+  };
 
-  for (const entry of manifest.sentinels) {
-    const content = getBlob(entry.file);
-    if (content === undefined) {
-      drifts.push({
-        kind: "sentinel",
-        file: entry.file,
-        text: entry.text,
-        reason: "missing-file",
-      });
-    } else if (content.includes(entry.text)) {
-      sentinelsOk += 1;
-    } else {
-      drifts.push({
-        kind: "sentinel",
-        file: entry.file,
-        text: entry.text,
-        reason: "missing-text",
-      });
-    }
-  }
+  const protectOk = checkLiterals("protect", manifest.protect);
+  const sentinelsOk = checkLiterals("sentinel", manifest.sentinels);
+  const conflictedFiles: ReadonlyArray<BrandAnchorConflictedFile> = [...conflictedByFile.entries()]
+    .toSorted(([fileA], [fileB]) => fileA.localeCompare(fileB))
+    .map(([file, entry]) => ({
+      file,
+      status: "conflicted",
+      kinds: [...entry.kinds],
+      anchorCount: entry.anchorCount,
+    }));
 
   return {
-    status: "checked",
+    status: conflictedFiles.length > 0 ? "conflicted" : "checked",
     patchesTotal: manifest.patches.length,
     patchesOk,
     protectTotal: manifest.protect.length,
@@ -543,6 +554,8 @@ export function evaluateBrandAnchors(
     sentinelsOk,
     driftCount: drifts.length,
     drifts,
+    conflictedCount,
+    conflictedFiles,
   };
 }
 
@@ -555,8 +568,15 @@ export function evaluateAttention(input: {
   if (input.risks.securityCommits.length > 0) {
     reasons.push(`${input.risks.securityCommits.length} security-labeled upstream commit(s)`);
   }
-  if (input.risks.brandAnchors.status === "checked" && input.risks.brandAnchors.driftCount > 0) {
-    reasons.push(`${input.risks.brandAnchors.driftCount} brand overlay anchor drift(s)`);
+  if (input.risks.brandAnchors.status !== "skipped") {
+    if (input.risks.brandAnchors.driftCount > 0) {
+      reasons.push(`${input.risks.brandAnchors.driftCount} brand overlay anchor drift(s)`);
+    }
+    if (input.risks.brandAnchors.conflictedFiles.length > 0) {
+      reasons.push(
+        `${input.risks.brandAnchors.conflictedFiles.length} brand overlay target file(s) conflicted`,
+      );
+    }
   }
   if (input.risks.newUpstreamWorkflows.length > 0) {
     reasons.push(
@@ -640,17 +660,13 @@ function computeDaysBehind(mergeBaseDate: string, upstreamDate: string): number 
   return Math.round((deltaMs / 86_400_000) * 10) / 10;
 }
 
-function readBrandAnchorManifest(repoRoot: string): BrandAnchorManifestSlice | undefined {
-  const brandJsonPath = NodePath.join(repoRoot, "brand/brand.json");
-  if (!NodeFS.existsSync(brandJsonPath)) return undefined;
-  const forkNoticePath = NodePath.join(repoRoot, FORK_NOTICE_SOURCE);
-  if (NodeFS.existsSync(forkNoticePath)) {
-    const full: BrandManifest = readManifest(repoRoot);
-    return { patches: full.patches, protect: full.protect, sentinels: full.sentinels };
-  }
-  const raw = JSON.parse(
-    NodeFS.readFileSync(brandJsonPath, "utf8"),
-  ) as Partial<BrandAnchorManifestSlice>;
+function readBrandAnchorManifest(
+  repoRoot: string,
+  trunkRef: string,
+): BrandAnchorManifestSlice | undefined {
+  const shown = runGit(repoRoot, ["show", `${trunkRef}:brand/brand.json`]);
+  if (shown.exitCode !== 0) return undefined;
+  const raw = JSON.parse(shown.stdout) as Partial<BrandAnchorManifestSlice>;
   return {
     patches: raw.patches ?? [],
     protect: raw.protect ?? [],
@@ -809,22 +825,24 @@ export function runUpstreamScout(options: UpstreamScoutOptions): UpstreamScoutRe
     "--format=COMMIT%x1f%H%x1f%cI%x1f%s",
     `${mergeBaseSha}..${upstreamRef}`,
   ]);
-  const { commits, megaSweeps } = parseUpstreamCommitLogRaw(
-    rawCommitLogOut,
-    options.megaSweepMinFiles ?? DEFAULT_MEGA_SWEEP_MIN_FILES,
-  );
+  const megaSweepThreshold = options.megaSweepMinFiles ?? DEFAULT_MEGA_SWEEP_MIN_FILES;
+  const { commits, megaSweeps } = parseUpstreamCommitLogRaw(rawCommitLogOut, megaSweepThreshold);
   const securityCommits = commits.filter((commit) => isSecurityCommitSubject(commit.subject));
 
-  // Check brand anchors against the in-memory merged tree so fork-added anchors
-  // (e.g. packages/shared/src/cliRelease.ts) stay valid while upstream drift is caught.
-  const brandManifest = readBrandAnchorManifest(repoRoot);
+  // Check brand anchors against clean blobs in the merged tree; conflicted brand targets
+  // cannot be verified until their merge conflicts are resolved.
+  const brandManifest = readBrandAnchorManifest(repoRoot, trunkRef);
   const brandAnchors: BrandAnchorReport =
     brandManifest === undefined
-      ? { status: "skipped", reason: "brand/brand.json not found in repository" }
-      : evaluateBrandAnchors(brandManifest, (filePath) => {
-          const shown = runGit(repoRoot, ["show", `${mergeTree.treeSha}:${filePath}`]);
-          return shown.exitCode === 0 ? shown.stdout : undefined;
-        });
+      ? { status: "skipped", reason: `brand/brand.json not found in ${trunkRef}` }
+      : evaluateBrandAnchors(
+          brandManifest,
+          (filePath) => {
+            const shown = runGit(repoRoot, ["show", `${mergeTree.treeSha}:${filePath}`]);
+            return shown.exitCode === 0 ? shown.stdout : undefined;
+          },
+          conflictPathSet,
+        );
 
   const risks: UpstreamScoutReport["risks"] = {
     newUpstreamWorkflows,
@@ -836,6 +854,7 @@ export function runUpstreamScout(options: UpstreamScoutOptions): UpstreamScoutRe
     orchestrator,
     securityCommits,
     securityDocTouched,
+    megaSweepThreshold,
     megaSweeps,
     brandAnchors,
   };
@@ -963,7 +982,7 @@ export function formatScoutMarkdown(report: UpstreamScoutReport): string {
   }
 
   lines.push(
-    `- **Mega-sweeps (>=${DEFAULT_MEGA_SWEEP_MIN_FILES} files):** ${report.risks.megaSweeps.length}`,
+    `- **Mega-sweeps (>=${report.risks.megaSweepThreshold} files):** ${report.risks.megaSweeps.length}`,
   );
   for (const sweep of report.risks.megaSweeps.slice(0, 5)) {
     lines.push(`  - \`${sweep.shortSha}\` (${sweep.filesChanged} files) ${sweep.subject}`);
@@ -973,9 +992,17 @@ export function formatScoutMarkdown(report: UpstreamScoutReport): string {
   if (brand.status === "skipped") {
     lines.push(`- **Brand overlay anchors:** skipped (${brand.reason})`);
   } else {
+    const conflictedNote =
+      brand.conflictedCount > 0
+        ? `, conflicted: ${brand.conflictedCount} across ${brand.conflictedFiles.length} file(s)`
+        : "";
     lines.push(
-      `- **Brand overlay anchors:** patches ${brand.patchesOk}/${brand.patchesTotal}, protect ${brand.protectOk}/${brand.protectTotal}, sentinels ${brand.sentinelsOk}/${brand.sentinelsTotal} (drift: ${brand.driftCount})`,
+      `- **Brand overlay anchors:** patches ${brand.patchesOk}/${brand.patchesTotal}, protect ${brand.protectOk}/${brand.protectTotal}, sentinels ${brand.sentinelsOk}/${brand.sentinelsTotal} (drift: ${brand.driftCount}${conflictedNote})`,
     );
+    for (const entry of brand.conflictedFiles) {
+      const countNote = entry.anchorCount > 1 ? `, ${entry.anchorCount} anchors` : "";
+      lines.push(`  - [conflicted] \`${entry.file}\` (${entry.kinds.join(", ")}${countNote})`);
+    }
     for (const drift of brand.drifts.slice(0, 10)) {
       lines.push(`  - [${drift.kind}] \`${drift.file}\` (${drift.reason})`);
     }

@@ -169,7 +169,55 @@ describe("mergeI18nCatalogs", () => {
   });
 });
 
+function vpFmtCheck(filePath: string): NodeChildProcess.SpawnSyncReturns<string> {
+  const repoRoot = NodePath.resolve(import.meta.dirname, "../..");
+  const bin = NodePath.join(
+    repoRoot,
+    "node_modules",
+    ".bin",
+    NodePath.sep === "\\" ? "vp.cmd" : "vp",
+  );
+  return NodeChildProcess.spawnSync(bin, ["fmt", "--check", "--", filePath], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+}
+
 describe("CLI file mode and --resolve-git", () => {
+  it("formats written merged catalogs with oxfmt so short GT arrays match vp fmt --check", () => {
+    const dir = makeTempDir("i18n-fmt-");
+    const basePath = NodePath.join(dir, "base.json");
+    const oursPath = NodePath.join(dir, "ours.json");
+    const theirsPath = NodePath.join(dir, "theirs.json");
+    const outPath = NodePath.join(dir, "out.json");
+    const base: CatalogObject = { a: ["Thread on ", ["machine"]] };
+    const ours: CatalogObject = {
+      a: ["Thread on ", ["machine"]],
+      forkGreeting: ["Hello", " ", { v: "name" }],
+    };
+    const theirs: CatalogObject = {
+      a: ["Thread on ", ["machine"]],
+      b: [["organization"], " manages updates."],
+    };
+    NodeFS.writeFileSync(basePath, formatI18nCatalog(base));
+    NodeFS.writeFileSync(oursPath, formatI18nCatalog(ours));
+    NodeFS.writeFileSync(theirsPath, formatI18nCatalog(theirs));
+
+    expect(
+      main(["--base", basePath, "--ours", oursPath, "--theirs", theirsPath, "--out", outPath]),
+    ).toBe(0);
+
+    const written = NodeFS.readFileSync(outPath, "utf8");
+    expect(written).toContain('"a": ["Thread on ", ["machine"]]');
+    expect(written).toContain('"b": [["organization"], " manages updates."]');
+    expect(parseI18nCatalog(written, "out")).toEqual({
+      a: ["Thread on ", ["machine"]],
+      b: [["organization"], " manages updates."],
+      forkGreeting: ["Hello", " ", { v: "name" }],
+    });
+    expect(vpFmtCheck(outPath).status).toBe(0);
+  });
+
   it("fails closed on collisions without --prefer and succeeds when --prefer is passed", () => {
     const dir = makeTempDir("i18n-cli-");
     const basePath = NodePath.join(dir, "base.json");
@@ -237,12 +285,27 @@ describe("CLI file mode and --resolve-git", () => {
     expect(Object.keys(mergedClean)).toEqual(["zUpstream", "a", "b", "forkKey"]);
     expect(mergedClean).toEqual({ zUpstream: "Z", a: "A", b: "B2", forkKey: "Hub" });
 
-    // Clean file was staged; collision file stays unmerged in git index.
+    // Clean file was formatted and staged; collision file stays unmerged in git index.
+    expect(vpFmtCheck(NodePath.join(repo, cleanPath)).status).toBe(0);
     const remainingUnmerged = git(repo, ["diff", "--name-only", "--diff-filter=U"])
       .trim()
       .split("\n")
       .filter(Boolean);
     expect(remainingUnmerged).toEqual([collisionPath]);
+
+    // Fails closed before staging if formatting fails.
+    expect(() =>
+      resolveGitUnmergedI18n({
+        repoRoot: repo,
+        stage: true,
+        check: false,
+        prefer: "theirs",
+        formatFiles: () => {
+          throw new Error("formatter unavailable");
+        },
+      }),
+    ).toThrow("formatter unavailable");
+    expect(git(repo, ["diff", "--name-only", "--diff-filter=U"]).trim()).toBe(collisionPath);
 
     // Passing --prefer resolves the remaining collision cleanly.
     const secondSummary = resolveGitUnmergedI18n({

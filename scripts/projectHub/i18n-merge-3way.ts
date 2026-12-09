@@ -143,6 +143,37 @@ export function parseI18nCatalog(text: string, label: string): CatalogObject {
   return parsed;
 }
 
+export type I18nFileFormatter = (filePaths: ReadonlyArray<string>, repoRoot?: string) => void;
+
+const SCRIPT_REPO_ROOT = NodePath.resolve(import.meta.dirname, "../..");
+
+export function formatWrittenI18nFiles(filePaths: ReadonlyArray<string>, repoRoot?: string): void {
+  if (filePaths.length === 0) return;
+  const cwd =
+    repoRoot !== undefined && NodeFS.existsSync(NodePath.join(repoRoot, "vite.config.ts"))
+      ? repoRoot
+      : SCRIPT_REPO_ROOT;
+  const binName = NodePath.sep === "\\" ? "vp.cmd" : "vp";
+  const bin =
+    [cwd, SCRIPT_REPO_ROOT]
+      .map((root) => NodePath.join(root, "node_modules", ".bin", binName))
+      .find((candidate) => NodeFS.existsSync(candidate)) ?? binName;
+  try {
+    NodeChildProcess.execFileSync(
+      bin,
+      ["fmt", "--write", "--", ...filePaths.map((filePath) => NodePath.resolve(filePath))],
+      { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 },
+    );
+  } catch (error) {
+    const stderr =
+      error instanceof Error && "stderr" in error ? String(error.stderr ?? "").trim() : "";
+    const detail = stderr || (error instanceof Error ? error.message : String(error));
+    throw new Error(`Failed to format merged i18n catalog(s) via ${bin} fmt: ${detail}`, {
+      cause: error,
+    });
+  }
+}
+
 export function formatI18nCatalog(catalog: CatalogObject): string {
   return `${JSON.stringify(catalog, null, 2)}\n`;
 }
@@ -368,6 +399,7 @@ export function resolveGitUnmergedI18n(options: {
   readonly stage: boolean;
   readonly check: boolean;
   readonly prefer?: PreferSide;
+  readonly formatFiles?: I18nFileFormatter;
 }): ResolveGitSummary {
   const diffResult = runGit(options.repoRoot, ["diff", "--name-only", "--diff-filter=U", "-z"]);
   if (diffResult.exitCode !== 0) {
@@ -382,6 +414,7 @@ export function resolveGitUnmergedI18n(options: {
     .toSorted();
 
   const files: Array<ResolveGitFileOutcome> = [];
+  const writtenRelPaths: Array<string> = [];
   let cleanCount = 0;
   let resolvedWithPreferCount = 0;
   let collisionFileCount = 0;
@@ -441,29 +474,18 @@ export function resolveGitUnmergedI18n(options: {
       continue;
     }
 
-    let staged = false;
     if (!options.check) {
       NodeFS.writeFileSync(
         NodePath.join(options.repoRoot, relPath),
         formatI18nCatalog(result.merged),
         "utf8",
       );
-      if (options.stage) {
-        const addResult = runGit(options.repoRoot, ["add", "--", relPath]);
-        if (addResult.exitCode !== 0) {
-          throw new Error(`git add ${relPath} failed: ${addResult.stderr.trim()}`);
-        }
-        staged = true;
-      }
+      writtenRelPaths.push(relPath);
     }
 
+    const staged = !options.check && options.stage;
     if (result.collisions.length === 0) {
-      files.push({
-        status: "clean",
-        path: relPath,
-        staged,
-        stats: result.stats,
-      });
+      files.push({ status: "clean", path: relPath, staged, stats: result.stats });
       cleanCount += 1;
     } else {
       files.push({
@@ -475,6 +497,20 @@ export function resolveGitUnmergedI18n(options: {
         stats: result.stats,
       });
       resolvedWithPreferCount += 1;
+    }
+  }
+
+  if (writtenRelPaths.length > 0) {
+    const formatter = options.formatFiles ?? formatWrittenI18nFiles;
+    formatter(
+      writtenRelPaths.map((relPath) => NodePath.join(options.repoRoot, relPath)),
+      options.repoRoot,
+    );
+    if (options.stage) {
+      const addResult = runGit(options.repoRoot, ["add", "--", ...writtenRelPaths]);
+      if (addResult.exitCode !== 0) {
+        throw new Error(`git add failed: ${addResult.stderr.trim()}`);
+      }
     }
   }
 
@@ -643,6 +679,7 @@ export function main(argv: ReadonlyArray<string>): number {
       const formatted = formatI18nCatalog(result.merged);
       if (parsed.out !== undefined) {
         NodeFS.writeFileSync(parsed.out, formatted, "utf8");
+        formatWrittenI18nFiles([parsed.out]);
       } else if (!parsed.json) {
         process.stdout.write(formatted);
       }
