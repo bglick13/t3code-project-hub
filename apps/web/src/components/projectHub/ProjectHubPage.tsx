@@ -88,7 +88,11 @@ import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
 import { ProjectHubIdentityPopover } from "./ProjectHubIdentityPopover";
-import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+import { ProjectHubArtifactsTab, type ActiveArtifactContext } from "./ProjectHubArtifactsTab";
+import {
+  ExpandedArtifactThreadPicker,
+  resolveSelectableExpandedWorkerThreads,
+} from "./ExpandedArtifactThreadPicker";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
@@ -506,6 +510,10 @@ export function ProjectHubSplitWorkspace({
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
   const [showExpandedCoordinator, setShowExpandedCoordinator] = useState(true);
+  const [expandedChatThreadId, setExpandedChatThreadId] = useState<ThreadId | null>(null);
+  const [activeArtifactContext, setActiveArtifactContext] = useState<ActiveArtifactContext | null>(
+    null,
+  );
   const [requestedArtifactCollection, setRequestedArtifactCollection] = useState<
     ProjectHubArtifactCollectionFilter | undefined
   >(focusRequest?.artifactCollection);
@@ -524,6 +532,7 @@ export function ProjectHubSplitWorkspace({
     setActiveTab(resolvedTab);
     setInspectedThreadId(null);
     setArtifactExpanded(false);
+    setExpandedChatThreadId(null);
     if (resolvedTab !== "board") {
       setRequestedBoardStatusFilter(null);
     }
@@ -536,6 +545,7 @@ export function ProjectHubSplitWorkspace({
     setActiveTab(focusRequest.tab);
     setInspectedThreadId(null);
     setArtifactExpanded(false);
+    setExpandedChatThreadId(null);
     setRequestedBoardStatusFilter(null);
     setMobilePane("workspace");
     if (focusRequest.artifactCollection !== undefined) {
@@ -674,6 +684,7 @@ export function ProjectHubSplitWorkspace({
     setRequestedBoardStatusFilter(null);
     if (nextTab !== "artifacts") {
       setArtifactExpanded(false);
+      setExpandedChatThreadId(null);
     }
     void navigate({
       search: (previous) => ({ ...previous, tab: nextTab }),
@@ -698,6 +709,7 @@ export function ProjectHubSplitWorkspace({
 
   const handleOpenArtifact = (artifactId: string) => {
     setInspectedThreadId(null);
+    setActiveArtifactContext(null);
     setRequestedArtifactId(artifactId);
     selectTab("artifacts");
     setMobilePane("workspace");
@@ -711,6 +723,7 @@ export function ProjectHubSplitWorkspace({
   const handleSelectThread = (threadId: ThreadId) => {
     if (!allowedProjectThreadIds.has(threadId)) return;
     setArtifactExpanded(false);
+    setExpandedChatThreadId(null);
     setInspectedThreadId(threadId);
     setMobilePane("workspace");
   };
@@ -721,6 +734,42 @@ export function ProjectHubSplitWorkspace({
 
   const isArtifactExpanded =
     artifactExpanded && activeTab === "artifacts" && inspectedThreadId === null;
+  const selectableExpandedWorkerThreadsById = resolveSelectableExpandedWorkerThreads(
+    projectThreads,
+    coordinatorThreadId,
+  );
+  const selectedExpandedWorkerThread =
+    isArtifactExpanded && expandedChatThreadId !== null
+      ? (selectableExpandedWorkerThreadsById.get(expandedChatThreadId) ?? null)
+      : null;
+  const isShowingExpandedWorkerThread = selectedExpandedWorkerThread !== null;
+  const activeChatThreadId = selectedExpandedWorkerThread?.id ?? coordinatorThreadId;
+
+  const defaultActiveArtifact =
+    [...snapshot.artifacts]
+      .filter((artifact) => artifact.archivedAt === null)
+      .toSorted((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+        return b.updatedAt.localeCompare(a.updatedAt);
+      })[0] ?? null;
+  const activeArtifactId =
+    activeArtifactContext?.artifactId ?? requestedArtifactId ?? defaultActiveArtifact?.id ?? null;
+  const activeSnapshotArtifact =
+    activeArtifactId === null
+      ? null
+      : (snapshot.artifacts.find((artifact) => artifact.id === activeArtifactId) ?? null);
+  const matchesActiveArtifactContext =
+    activeArtifactContext !== null && activeArtifactContext.artifactId === activeArtifactId;
+  const activeArtifactAuthorThreadId =
+    activeSnapshotArtifact !== null &&
+    (!matchesActiveArtifactContext ||
+      activeArtifactContext.version === null ||
+      activeArtifactContext.version === activeSnapshotArtifact.currentVersion)
+      ? (activeSnapshotArtifact.sourceThreadId ??
+        (matchesActiveArtifactContext ? activeArtifactContext.authorThreadId : null))
+      : matchesActiveArtifactContext
+        ? activeArtifactContext.authorThreadId
+        : null;
 
   return (
     <div
@@ -776,7 +825,7 @@ export function ProjectHubSplitWorkspace({
 
       <ResizablePane
         as="section"
-        aria-label={gt`Project Coordinator`}
+        aria-label={isShowingExpandedWorkerThread ? gt`Project thread` : gt`Project Coordinator`}
         resizable={isArtifactExpanded && splitFits && showExpandedCoordinator}
         storageKey="t3code.projectHub.expandedCoordinatorWidth"
         edge="left"
@@ -820,12 +869,22 @@ export function ProjectHubSplitWorkspace({
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
             <WorkspaceBreadcrumbItem current>
-              <h1 className="flex items-center gap-1.5 truncate">
-                <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                <WorkspaceBreadcrumbText>
-                  <T>Coordinator</T>
-                </WorkspaceBreadcrumbText>
-              </h1>
+              {isArtifactExpanded ? (
+                <ExpandedArtifactThreadPicker
+                  projectThreads={projectThreads}
+                  coordinatorThreadId={coordinatorThreadId}
+                  selectedWorkerThread={selectedExpandedWorkerThread}
+                  artifactAuthorThreadId={activeArtifactAuthorThreadId}
+                  onSelectThread={setExpandedChatThreadId}
+                />
+              ) : (
+                <h1 className="flex items-center gap-1.5 truncate">
+                  <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <WorkspaceBreadcrumbText>
+                    <T>Coordinator</T>
+                  </WorkspaceBreadcrumbText>
+                </h1>
+              )}
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
 
@@ -839,32 +898,42 @@ export function ProjectHubSplitWorkspace({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {coordinatorThreadId ? (
+            {!isShowingExpandedWorkerThread && coordinatorThreadId ? (
               <CoordinatorThreadViewToggle
                 mode={coordinatorViewMode}
                 onChange={setCoordinatorViewMode}
               />
             ) : null}
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              disabled={waking}
-              onClick={() => void handleWake()}
-              aria-label={gt`Wake Coordinator`}
-              title={gt`Wake Coordinator`}
-            >
-              <ZapIcon className="size-3.5" />
-            </Button>
-            {coordinatorThreadId ? (
+            {!isShowingExpandedWorkerThread ? (
               <Button
                 size="icon-xs"
                 variant="ghost"
-                aria-label={gt`Open Coordinator Thread`}
-                title={gt`Open Coordinator Thread`}
+                disabled={waking}
+                onClick={() => void handleWake()}
+                aria-label={gt`Wake Coordinator`}
+                title={gt`Wake Coordinator`}
+              >
+                <ZapIcon className="size-3.5" />
+              </Button>
+            ) : null}
+            {activeChatThreadId ? (
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                aria-label={
+                  isShowingExpandedWorkerThread
+                    ? gt`Open thread full screen`
+                    : gt`Open Coordinator Thread`
+                }
+                title={
+                  isShowingExpandedWorkerThread
+                    ? gt`Open thread full screen`
+                    : gt`Open Coordinator Thread`
+                }
                 render={
                   <Link
                     to="/$environmentId/$threadId"
-                    params={{ environmentId, threadId: coordinatorThreadId }}
+                    params={{ environmentId, threadId: activeChatThreadId }}
                   />
                 }
               >
@@ -874,7 +943,13 @@ export function ProjectHubSplitWorkspace({
           </div>
         </WorkspacePageHeader>
 
-        {coordinatorThreadId ? (
+        {isShowingExpandedWorkerThread && activeChatThreadId ? (
+          <ProjectHubEmbeddedThread
+            key={`${environmentId}:${activeChatThreadId}`}
+            environmentId={environmentId}
+            threadId={activeChatThreadId}
+          />
+        ) : coordinatorThreadId ? (
           <>
             <CoordinatorOutboxQuestions
               environmentId={environmentId}
@@ -1063,10 +1138,15 @@ export function ProjectHubSplitWorkspace({
                 openShareRequest={pendingOpenShare}
                 onConsumeOpenShareRequest={() => setPendingOpenShare(false)}
                 expanded={isArtifactExpanded}
-                onExpandedChange={setArtifactExpanded}
+                onExpandedChange={(next) => {
+                  setArtifactExpanded(next);
+                  if (!next) setExpandedChatThreadId(null);
+                }}
                 showCoordinatorInExpanded={showExpandedCoordinator}
                 onToggleCoordinatorInExpanded={() => setShowExpandedCoordinator((prev) => !prev)}
                 canToggleCoordinatorInExpanded={splitFits}
+                expandedChatIsWorkerThread={isShowingExpandedWorkerThread}
+                onActiveArtifactContextChange={setActiveArtifactContext}
                 onOpenThread={handleSelectThread}
               />
             ) : activeTab === "automation" ? (

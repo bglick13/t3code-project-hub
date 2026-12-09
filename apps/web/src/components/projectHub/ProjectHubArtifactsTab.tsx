@@ -141,6 +141,12 @@ const ARTIFACT_KINDS: ReadonlyArray<{
   { value: "image", label: msg("Image") },
 ];
 
+export interface ActiveArtifactContext {
+  readonly artifactId: string;
+  readonly version: number | null;
+  readonly authorThreadId: ThreadId | null;
+}
+
 export function ProjectHubArtifactsTab({
   environmentId,
   projectId,
@@ -156,6 +162,8 @@ export function ProjectHubArtifactsTab({
   showCoordinatorInExpanded = false,
   onToggleCoordinatorInExpanded,
   canToggleCoordinatorInExpanded = false,
+  expandedChatIsWorkerThread = false,
+  onActiveArtifactContextChange,
   onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
@@ -172,12 +180,19 @@ export function ProjectHubArtifactsTab({
   readonly showCoordinatorInExpanded?: boolean | undefined;
   readonly onToggleCoordinatorInExpanded?: (() => void) | undefined;
   readonly canToggleCoordinatorInExpanded?: boolean | undefined;
+  readonly expandedChatIsWorkerThread?: boolean | undefined;
+  readonly onActiveArtifactContextChange?:
+    | ((context: ActiveArtifactContext | null) => void)
+    | undefined;
   readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
+  const notifyActiveArtifactContext = useStableCallback((context: ActiveArtifactContext | null) => {
+    onActiveArtifactContextChange?.(context);
+  });
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
     HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
   );
@@ -577,6 +592,12 @@ export function ProjectHubArtifactsTab({
       if (contentRes._tag === "Success") {
         setLoaded(contentRes.value);
         setLoadError(null);
+        notifyActiveArtifactContext({
+          artifactId: contentRes.value.artifact.id,
+          version: contentRes.value.version.version,
+          authorThreadId:
+            contentRes.value.version.createdByThreadId ?? contentRes.value.artifact.sourceThreadId,
+        });
       } else {
         setLoaded(null);
         setLoadError(formatEnvironmentQueryError(contentRes.cause));
@@ -589,7 +610,14 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion]);
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    effectiveVersion,
+    notifyActiveArtifactContext,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline and document artifact comment threads (including owner-visible hidden external comments) when selection or hub revision updates.
   useEffect(() => {
@@ -634,6 +662,16 @@ export function ProjectHubArtifactsTab({
   ]);
 
   const handleSelectArtifact = (artifactId: string) => {
+    const nextMeta =
+      collectionArtifacts.find((a) => a.id === artifactId) ??
+      activeArtifacts.find((a) => a.id === artifactId) ??
+      effectiveArchivedArtifacts.find((a) => a.id === artifactId) ??
+      null;
+    notifyActiveArtifactContext({
+      artifactId,
+      version: null,
+      authorThreadId: nextMeta?.sourceThreadId ?? null,
+    });
     setLoadingContent(true);
     setLoadingComments(true);
     setSelectedArtifactId(artifactId);
@@ -1022,6 +1060,12 @@ export function ProjectHubArtifactsTab({
       const publishedId = result.value.artifact.id;
       setLoaded(result.value);
       setSelectedArtifactId(publishedId);
+      notifyActiveArtifactContext({
+        artifactId: publishedId,
+        version: result.value.version.version,
+        authorThreadId:
+          result.value.version.createdByThreadId ?? result.value.artifact.sourceThreadId,
+      });
       setComments((prev) =>
         prev.artifactId === publishedId
           ? prev
@@ -1439,6 +1483,12 @@ export function ProjectHubArtifactsTab({
                   setLoadError(null);
                   setLoadingContent(false);
                   setSelectedArtifactId(published.artifact.id);
+                  notifyActiveArtifactContext({
+                    artifactId: published.artifact.id,
+                    version: published.version.version,
+                    authorThreadId:
+                      published.version.createdByThreadId ?? published.artifact.sourceThreadId,
+                  });
                   setSelectedVersion(null);
                   setRawView(false);
                 }}
@@ -1928,15 +1978,27 @@ export function ProjectHubArtifactsTab({
                         variant={showCoordinatorInExpanded ? "secondary" : "ghost"}
                         aria-pressed={showCoordinatorInExpanded}
                         aria-label={
-                          showCoordinatorInExpanded ? gt`Hide Coordinator` : gt`Show Coordinator`
+                          expandedChatIsWorkerThread
+                            ? showCoordinatorInExpanded
+                              ? gt`Hide thread`
+                              : gt`Show thread`
+                            : showCoordinatorInExpanded
+                              ? gt`Hide Coordinator`
+                              : gt`Show Coordinator`
                         }
                         title={
-                          showCoordinatorInExpanded ? gt`Hide Coordinator` : gt`Show Coordinator`
+                          expandedChatIsWorkerThread
+                            ? showCoordinatorInExpanded
+                              ? gt`Hide thread`
+                              : gt`Show thread`
+                            : showCoordinatorInExpanded
+                              ? gt`Hide Coordinator`
+                              : gt`Show Coordinator`
                         }
                         onClick={onToggleCoordinatorInExpanded}
                       >
                         <PanelRightIcon />
-                        <T>Coordinator</T>
+                        {expandedChatIsWorkerThread ? <T>Thread</T> : <T>Coordinator</T>}
                       </Button>
                     ) : null}
                   </div>
@@ -2040,7 +2102,22 @@ export function ProjectHubArtifactsTab({
                       ref={expandButtonRef}
                       size="icon-xs"
                       variant="ghost"
-                      onClick={() => setExpanded(true)}
+                      onClick={() => {
+                        if (displayArtifact !== null) {
+                          const loadedForDisplay =
+                            loaded !== null && loaded.artifact.id === displayArtifact.id
+                              ? loaded
+                              : null;
+                          notifyActiveArtifactContext({
+                            artifactId: displayArtifact.id,
+                            version: loadedForDisplay?.version.version ?? null,
+                            authorThreadId:
+                              loadedForDisplay?.version.createdByThreadId ??
+                              displayArtifact.sourceThreadId,
+                          });
+                        }
+                        setExpanded(true);
+                      }}
                       aria-label={gt`Expand artifact`}
                       title={gt`Expand artifact`}
                     >
