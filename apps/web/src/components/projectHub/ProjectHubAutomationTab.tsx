@@ -3082,6 +3082,19 @@ export function ProjectHubAutomationTab({
                   <div className="flex flex-col gap-2">
                     {visibleInboxEvents.map((event) => {
                       const isExpanded = expandedEventIds.has(event.id);
+                      const payloadRecord =
+                        event.kind === "cross_project_message" &&
+                        event.payload !== null &&
+                        typeof event.payload === "object" &&
+                        !Array.isArray(event.payload)
+                          ? (event.payload as Readonly<Record<string, unknown>>)
+                          : null;
+                      const rawCrossProjectSource = payloadRecord?.sourceProjectTitle;
+                      const crossProjectSource =
+                        typeof rawCrossProjectSource === "string" &&
+                        rawCrossProjectSource.trim().length > 0
+                          ? rawCrossProjectSource.trim()
+                          : null;
                       return (
                         <div
                           key={event.id}
@@ -3093,14 +3106,25 @@ export function ProjectHubAutomationTab({
                               <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
                                 {event.status}
                               </Badge>
+                              {event.kind === "cross_project_message" ? (
+                                <Badge variant="info" size="sm">
+                                  <T>Cross-project</T>
+                                </Badge>
+                              ) : null}
                               <span className="font-mono text-xs font-medium text-foreground">
                                 {event.kind}
                               </span>
-                              <Badge variant="outline" size="sm">
-                                {event.sourceId
-                                  ? `${event.sourceType}:${event.sourceId}`
-                                  : event.sourceType}
-                              </Badge>
+                              {crossProjectSource ? (
+                                <span className="text-xs text-muted-foreground">
+                                  {gt`from ${{ source: crossProjectSource }}`}
+                                </span>
+                              ) : (
+                                <Badge variant="outline" size="sm">
+                                  {event.sourceId
+                                    ? `${event.sourceType}:${event.sourceId}`
+                                    : event.sourceType}
+                                </Badge>
+                              )}
                               <Badge variant="secondary" size="sm">
                                 {`P${event.priority}`}
                               </Badge>

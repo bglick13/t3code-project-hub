@@ -16,6 +16,7 @@ import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-h
 import {
   EnvironmentId,
   ProjectId,
+  type ProjectBoardTaskDisplayStatus,
   type ProjectHubHandoffTombstone,
   type ProjectHubSnapshot,
   type ThreadId,
@@ -536,6 +537,10 @@ export function ProjectHubSplitWorkspace({
     }
   }
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
+  const [requestedBoardStatusFilter, setRequestedBoardStatusFilter] = useState<{
+    readonly status: "all" | ProjectBoardTaskDisplayStatus;
+    readonly nonce: number;
+  } | null>(null);
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
   const [coordinatorViewMode, setCoordinatorViewMode] = useCoordinatorThreadViewMode();
@@ -667,6 +672,21 @@ export function ProjectHubSplitWorkspace({
       search: (previous) => ({ ...previous, tab: nextTab }),
       replace: true,
     });
+  };
+
+  const handleNavigateTab = (
+    nextTab: ProjectHubTab,
+    options?: { readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined },
+  ) => {
+    if (nextTab === "board" && options?.boardStatus !== undefined) {
+      const nextStatus = options.boardStatus;
+      setRequestedBoardStatusFilter((prev) => ({
+        status: nextStatus,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+    }
+    selectTab(nextTab);
+    setMobilePane("workspace");
   };
 
   const handleOpenArtifact = (artifactId: string) => {
@@ -948,14 +968,14 @@ export function ProjectHubSplitWorkspace({
                       <Toggle key={tab.value} value={tab.value}>
                         {resolveMessage(tab.label)}
                         {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
-                          <Badge variant="info" size="sm">
+                          <span className="text-xs font-normal text-muted-foreground tabular-nums">
                             {activeWorkerThreadCount}
-                          </Badge>
+                          </span>
                         ) : null}
                         {tab.value === "board" && readyTaskCount > 0 ? (
-                          <Badge variant="info" size="sm">
+                          <span className="text-xs font-normal text-muted-foreground tabular-nums">
                             {readyTaskCount}
-                          </Badge>
+                          </span>
                         ) : null}
                         {tab.value === "memory" && staleHabitCount > 0 ? (
                           <Badge variant="warning" size="sm">
@@ -967,9 +987,9 @@ export function ProjectHubSplitWorkspace({
                             !
                           </Badge>
                         ) : tab.value === "automation" && pendingInboxCount > 0 ? (
-                          <Badge variant="warning" size="sm">
+                          <span className="text-xs font-normal text-muted-foreground tabular-nums">
                             {pendingInboxCount}
-                          </Badge>
+                          </span>
                         ) : null}
                         {tab.value === "overview" && unreadOutboxCount > 0 ? (
                           <Badge
@@ -1015,6 +1035,7 @@ export function ProjectHubSplitWorkspace({
                 projectId={projectId}
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
+                requestedStatusFilter={requestedBoardStatusFilter}
               />
             ) : activeTab === "memory" ? (
               <ProjectHubMemoryTab
@@ -1056,6 +1077,7 @@ export function ProjectHubSplitWorkspace({
                 snapshot={snapshot}
                 catchUpBrief={catchUpBrief}
                 onDismissCatchUpBrief={handleDismissCatchUpBrief}
+                onNavigateTab={handleNavigateTab}
               />
             )}
           </>

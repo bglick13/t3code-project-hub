@@ -231,7 +231,7 @@ function makeSnapshot(
   };
 }
 
-it("toggles allowCrossProjectMessages and renders incoming cross_project_message badge when server supports federation", async () => {
+it("toggles allowCrossProjectMessages from Hub Settings when server supports federation", async () => {
   mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();
   await using _screen = await render(
@@ -242,10 +242,9 @@ it("toggles allowCrossProjectMessages and renders incoming cross_project_message
     />,
   );
 
+  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
   const toggle = page.getByRole("switch", { name: "Allow cross-project messages" });
   await expect.element(toggle).toBeChecked();
-  await expect.element(page.getByText("Cross-project")).toBeVisible();
-  await expect.element(page.getByText("from Alpha Platform")).toBeVisible();
 
   await userEvent.click(toggle);
   expect(updateConfigSpy).toHaveBeenCalledWith(
@@ -271,37 +270,52 @@ it("hides allowCrossProjectMessages switch against pre-T-210 servers lacking cap
       />,
     );
 
+    await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
     await expect
       .element(page.getByRole("switch", { name: "Allow cross-project messages" }))
       .not.toBeInTheDocument();
   }
 });
 
-it("names the timezone a new daily fixed-time timer runs in", async () => {
+it("summarizes active timers in Overview footer and jumps to Automation when clicked", async () => {
   mockProjectHubFederationCapability = true;
-  for (const [snapshot, label] of [
-    [
-      makeSnapshot(true, {
-        mode: "balanced",
-        digestIntervalMinutes: 60,
-        quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "Asia/Tokyo" },
-      }),
-      "Runs daily in Asia/Tokyo",
+  const onNavigateTab = vi.fn();
+  const base = makeSnapshot(true);
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    timers: [
+      {
+        id: "timer-1",
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Morning digest",
+        promptHint: "Summarize overnight runs",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "Asia/Tokyo" },
+        cancelOnEventKey: null,
+        enabled: true,
+        nextFireAt: "2026-12-10T09:00:00.000Z",
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: "2026-12-09T01:00:00.000Z",
+        updatedAt: "2026-12-09T01:00:00.000Z",
+      },
     ],
-    [makeSnapshot(true, undefined, "Europe/Paris"), "Runs daily in Europe/Paris"],
-    [makeSnapshot(true), "Runs daily in the server's local timezone"],
-  ] as const) {
-    await using _screen = await render(
-      <ProjectHubOverviewTab environmentId={ENV_ID} projectId={PROJECT_ID} snapshot={snapshot} />,
-    );
-    await userEvent.click(page.getByRole("button", { name: "Add Timer" }));
-    await userEvent.click(page.getByRole("combobox", { name: "Timer type" }));
-    await userEvent.click(page.getByRole("option", { name: "Daily Fixed Time" }));
-    await expect.element(page.getByText(label)).toBeVisible();
-  }
+  };
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      onNavigateTab={onNavigateTab}
+    />,
+  );
+  const timersButton = page.getByRole("button", { name: "1 active timer" });
+  await expect.element(timersButton).toBeVisible();
+  await userEvent.click(timersButton);
+  expect(onNavigateTab).toHaveBeenCalledWith("automation");
 });
 
-it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overview", async () => {
+it("edits Politeness level, Do Not Disturb, and Quiet Hours from Hub Settings", async () => {
   mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();
   await using _screen = await render(
@@ -317,6 +331,8 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
       catchUpBrief={null}
     />,
   );
+
+  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
 
   // Switch politeness level from Balanced -> Quiet using minimal partial patch.
   await userEvent.click(page.getByRole("button", { name: "Quiet" }));
@@ -534,9 +550,6 @@ it("renders out-of-hours Catch-Up Brief with linked PRs, merged PRs, one-click R
   await expect
     .element(page.getByRole("link", { name: "#412 Fix catch-up brief merges" }))
     .toBeVisible();
-  await expect
-    .element(page.getByLabelText("Quiet hours timezone"))
-    .toHaveAttribute("placeholder", "Europe/London");
   expect(acknowledgeVisitSpy).toHaveBeenCalledTimes(1);
 
   // One-click Re-enable DND sends minimal partial patch clearing only dndPausedUntil.
@@ -567,6 +580,12 @@ it("renders out-of-hours Catch-Up Brief with linked PRs, merged PRs, one-click R
       },
     }),
   );
+
+  // Quiet hours timezone placeholder reflects server timezone inside Hub Settings.
+  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
+  await expect
+    .element(page.getByLabelText("Quiet hours timezone"))
+    .toHaveAttribute("placeholder", "Europe/London");
 });
 
 const TEST_PROVIDERS: ReadonlyArray<ServerProvider> = [
@@ -652,6 +671,7 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
         />,
       );
 
+      await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
       const trigger = page.getByRole("button", { name: "Coordinator model" });
       await expect.element(trigger).toBeVisible();
       await expect.element(trigger).toHaveTextContent("Inherit default");
@@ -700,6 +720,7 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
         />,
       );
 
+      await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
       await expect
         .element(page.getByRole("button", { name: "Coordinator model" }))
         .toHaveTextContent("Nova");
@@ -829,6 +850,7 @@ it("requires confirmation before turning off Project Hub and respects disable pe
       />,
     );
 
+    await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
     const turnOffButton = page.getByRole("button", { name: "Turn off Hub" });
     await expect.element(turnOffButton).toBeVisible();
     await userEvent.click(turnOffButton);
@@ -860,7 +882,7 @@ it("requires confirmation before turning off Project Hub and respects disable pe
       }),
     );
 
-    // Without disable permission, the Turn off Hub control is hidden.
+    // Without disable permission, the Turn off Hub control is hidden in Hub Settings.
     mockCanDisableHub = false;
     await using hiddenScreen = await render(
       <ProjectHubOverviewTab
@@ -869,8 +891,9 @@ it("requires confirmation before turning off Project Hub and respects disable pe
         snapshot={makeSnapshot(true)}
       />,
     );
+    await userEvent.click(hiddenScreen.getByRole("button", { name: "Hub settings" }));
     await expect
-      .element(hiddenScreen.getByRole("button", { name: "Turn off Hub" }))
+      .element(page.getByRole("button", { name: "Turn off Hub" }))
       .not.toBeInTheDocument();
   } finally {
     mockCanDisableHub = true;
@@ -1403,6 +1426,6 @@ it("hides Delivering alerts during normal delivery and humanizes outbox and time
   expect(screen.container.textContent).not.toContain("Delivering alerts");
   await expect.element(page.getByText("Action needed", { exact: true })).toBeVisible();
   expect(page.getByText("delivered", { exact: true }).query()).toBeNull();
-  await expect.element(page.getByText("Daily", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("1 active timer", { exact: true })).toBeVisible();
   expect(page.getByText("fixed_time", { exact: true }).query()).toBeNull();
 });

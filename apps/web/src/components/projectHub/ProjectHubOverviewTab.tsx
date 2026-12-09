@@ -23,17 +23,15 @@ import {
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
-  projectHubTimerStatus,
   type EnvironmentId,
   type ModelSelection,
+  type ProjectBoardTaskDisplayStatus,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubQuietHours,
   type ProjectHubSnapshot,
-  type ProjectHubTimerKind,
-  type ProjectHubTimerSchedule,
   type ProjectHubWorkerModelPreferences,
   type ProjectId,
   type ProjectOutboxMessage,
@@ -43,10 +41,11 @@ import {
   modelSelectionsEqual,
   pickModelSelection,
 } from "@t3tools/shared/model";
-import { Link, useNavigate } from "@tanstack/react-router";
-import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react";
+import { useNavigate } from "@tanstack/react-router";
+import { msg, type Msg, part, plural, T, useGT, useMessages, Var } from "gt-react";
 import {
   AlertTriangleIcon,
+  ArrowRightIcon,
   BellIcon,
   BellOffIcon,
   CheckCircle2Icon,
@@ -54,23 +53,18 @@ import {
   ChevronDownIcon,
   ChevronUpIcon,
   ClockIcon,
-  CpuIcon,
   ExternalLinkIcon,
-  InboxIcon,
   Maximize2Icon,
   MessageSquareIcon,
-  MoonIcon,
-  PlayIcon,
-  PlusIcon,
   PowerIcon,
   RotateCcwIcon,
-  Trash2Icon,
+  SlidersHorizontalIcon,
   XIcon,
-  ZapIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { cn } from "../../lib/utils";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
   providerInstanceEntriesFor,
@@ -108,10 +102,12 @@ import {
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Sheet, SheetDescription, SheetHeader, SheetPopup, SheetTitle } from "../ui/sheet";
 import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { OutboxQuestionChoices } from "./OutboxQuestion";
 import {
   DEFAULT_ATTENTION_POLICY,
   formatCoordinatorModelLabel,
@@ -124,13 +120,10 @@ import {
 import {
   boardPostKindLabel,
   formatHubTimestamp,
-  formatTimerSchedule,
-  inboxStatusBadgeVariant,
   outboxLevelBadgeVariant,
   outboxLevelLabel,
-  timerKindLabel,
+  type ProjectHubTab,
 } from "./projectHubUtils";
-import { OutboxQuestionChoices } from "./OutboxQuestion";
 
 const ATTENTION_MODES: ReadonlyArray<{
   readonly value: ProjectHubAttentionMode;
@@ -191,7 +184,6 @@ function formatPrLinkLabel(url: string): string {
   return match ? `PR #${match[1]}` : "PR";
 }
 
-type TimerFormMode = "followup" | "interval" | "fixed_time";
 type OutboxFilter = "unread" | "urgent" | "all";
 
 export function ProjectHubOverviewTab({
@@ -201,6 +193,7 @@ export function ProjectHubOverviewTab({
   snapshot,
   catchUpBrief,
   onDismissCatchUpBrief,
+  onNavigateTab,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -208,6 +201,12 @@ export function ProjectHubOverviewTab({
   readonly snapshot: ProjectHubSnapshot;
   readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
   readonly onDismissCatchUpBrief?: (() => void) | undefined;
+  readonly onNavigateTab?:
+    | ((
+        tab: ProjectHubTab,
+        options?: { readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined },
+      ) => void)
+    | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -217,7 +216,6 @@ export function ProjectHubOverviewTab({
   const serverAttention: ProjectHubAttentionPolicy =
     config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
   const serverAttentionMode: ProjectHubAttentionMode = serverAttention.mode;
-  const fixedTimeTimezone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone;
   const serverAttentionKey = serializeAttentionPolicy(serverAttention);
   const workerModelPreferences: ProjectHubWorkerModelPreferences =
     config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
@@ -284,14 +282,15 @@ export function ProjectHubOverviewTab({
     () => getProjectHubCatchUpState(visitKey),
   );
   const acknowledgedVisitKeyRef = useRef<string | null>(null);
+  const outboxSectionRef = useRef<HTMLElement>(null);
 
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingCrossProject, setSavingCrossProject] = useState(false);
   const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
   const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
     () => new Set(),
   );
-  const [waking, setWaking] = useState(false);
   const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>("unread");
   const [outboxHistoryRetryNonce, setOutboxHistoryRetryNonce] = useState(0);
   const [pagedOutbox, setPagedOutbox] = useState<{
@@ -320,16 +319,6 @@ export function ProjectHubOverviewTab({
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
-  const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
-
-  const [showTimerForm, setShowTimerForm] = useState(false);
-  const [timerMode, setTimerMode] = useState<TimerFormMode>("followup");
-  const [timerTitle, setTimerTitle] = useState("");
-  const [timerPromptHint, setTimerPromptHint] = useState("");
-  const [timerMinutes, setTimerMinutes] = useState("30");
-  const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
-  const [timerCancelKey, setTimerCancelKey] = useState("");
-  const [creatingTimer, setCreatingTimer] = useState(false);
   const [confirmDisableOpen, setConfirmDisableOpen] = useState(false);
   const [disablingHub, setDisablingHub] = useState(false);
 
@@ -340,7 +329,6 @@ export function ProjectHubOverviewTab({
   const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
     reportFailure: false,
   });
-  const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
   const listOutbox = useAtomCommand(serverEnvironment.projectHubOutboxList, {
     reportFailure: false,
   });
@@ -352,14 +340,6 @@ export function ProjectHubOverviewTab({
   const canDismissOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
   );
-  const canResumeTimer = useAtomValue(
-    serverEnvironment.projectHubTimerResume.permissionAtom(environmentId),
-  );
-  const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate);
-  const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel);
-  const resumeTimer = useAtomCommand(serverEnvironment.projectHubTimerResume, {
-    reportFailure: false,
-  });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
@@ -461,6 +441,9 @@ export function ProjectHubOverviewTab({
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter(
     (task) => task.status === "claimed" && task.review === undefined,
+  ).length;
+  const inReviewTaskCount = snapshot.tasks.filter(
+    (task) => task.status === "claimed" && task.review !== undefined,
   ).length;
   const blockedTaskCount = snapshot.tasks.filter((task) => task.status === "blocked").length;
   const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
@@ -844,6 +827,7 @@ export function ProjectHubOverviewTab({
     setDisablingHub(false);
     if (result._tag === "Success") {
       setConfirmDisableOpen(false);
+      setSettingsOpen(false);
       toastManager.add({
         type: "success",
         title: gt`Project Hub turned off`,
@@ -1061,31 +1045,6 @@ export function ProjectHubOverviewTab({
     }
   };
 
-  const handleWake = async () => {
-    setWaking(true);
-    const result = await wakeCoordinator({
-      environmentId,
-      input: {
-        projectId,
-        reason: "Manual wake from Project Hub UI",
-      },
-    });
-    setWaking(false);
-    if (result._tag === "Success") {
-      toastManager.add({
-        type: "success",
-        title: gt`Coordinator wake queued`,
-        description: gt`The coordinator will process pending context shortly.`,
-      });
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to wake coordinator`,
-        description: formatEnvironmentQueryError(result.cause, resolveMessage),
-      });
-    }
-  };
-
   const applyOutboxMessageUpdate = (updated: ProjectOutboxMessage) => {
     outboxMutationSeqRef.current += 1;
     localOutboxUpdatesRef.current.set(updated.id, {
@@ -1200,102 +1159,6 @@ export function ProjectHubOverviewTab({
         snapshot.outbox.find((item) => item.id === readingOutboxId) ??
         null);
 
-  const handleCancelTimer = async (timerId: string) => {
-    setBusyTimerId(timerId);
-    const result = await cancelTimer({ environmentId, input: { projectId, timerId } });
-    setBusyTimerId(null);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Timer canceled` });
-    }
-  };
-
-  const handleResumeTimer = async (timerId: string) => {
-    if (!canResumeTimer) return;
-    setBusyTimerId(timerId);
-    const result = await resumeTimer({ environmentId, input: { projectId, timerId } });
-    setBusyTimerId(null);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Timer resumed` });
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to resume timer`,
-        description: formatEnvironmentQueryError(result.cause, resolveMessage),
-      });
-    }
-  };
-
-  const handleCreateTimer = async () => {
-    const trimmedTitle = timerTitle.trim();
-    if (!trimmedTitle) {
-      toastManager.add({ type: "error", title: gt`Enter a timer title` });
-      return;
-    }
-
-    const parsedMinutes = Math.max(1, Number.parseInt(timerMinutes, 10) || 15);
-    let schedule: ProjectHubTimerSchedule;
-    let kind: ProjectHubTimerKind;
-    if (timerMode === "followup") {
-      kind = "followup";
-      schedule = {
-        type: "once",
-        runAt: new Date(Date.now() + parsedMinutes * 60_000).toISOString(),
-      };
-    } else if (timerMode === "interval") {
-      kind = "interval";
-      schedule = {
-        type: "interval",
-        everyMs: parsedMinutes * 60_000,
-      };
-    } else {
-      kind = "fixed_time";
-      schedule = {
-        type: "fixed_time",
-        timeOfDay: timerTimeOfDay.trim() || "09:00",
-      };
-    }
-
-    setCreatingTimer(true);
-    const result = await createTimer({
-      environmentId,
-      input: {
-        projectId,
-        kind,
-        title: trimmedTitle,
-        promptHint: timerPromptHint.trim(),
-        schedule,
-        ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
-      },
-    });
-    setCreatingTimer(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt`Timer scheduled` });
-      setTimerTitle("");
-      setTimerPromptHint("");
-      setTimerCancelKey("");
-      setShowTimerForm(false);
-    } else {
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to schedule timer`,
-        description: formatEnvironmentQueryError(result.cause, resolveMessage),
-      });
-    }
-  };
-
-  const metrics: ReadonlyArray<{
-    readonly key: string;
-    readonly label: string;
-    readonly value: number;
-  }> = [
-    { key: "ready", label: gt`Ready Tasks`, value: readyTaskCount },
-    { key: "claimed", label: gt`Claimed Tasks`, value: claimedTaskCount },
-    { key: "blocked", label: gt`Blocked Tasks`, value: blockedTaskCount },
-    { key: "inbox", label: gt`Pending Inbox`, value: pendingInboxCount },
-    { key: "memory", label: gt`Memory Files`, value: memoryFileCount },
-    { key: "artifacts", label: gt`Artifacts`, value: activeArtifactCount },
-  ];
-
   const catchUpBriefHasItems =
     activeCatchUpBrief !== null &&
     (activeCatchUpBrief.completedTasksTotal > 0 ||
@@ -1349,14 +1212,230 @@ export function ProjectHubOverviewTab({
     ? formatCoordinatorModelLabel(coordinatorModelSelection, providerEntries)
     : null;
 
+  const attentionModeLabel = resolveMessage(
+    ATTENTION_MODES.find((entry) => entry.value === serverAttentionMode)?.label ??
+      ATTENTION_MODES[1]!.label,
+  );
+  const activeTimersSummary = gt`${plural(
+    { count: activeTimers.length },
+    {
+      one: part`${{ count: activeTimers.length }} active timer`,
+      other: part`${{ count: activeTimers.length }} active timers`,
+    },
+  )}`;
+
+  const renderCoordinatorFallbackBanner = () => {
+    if (isCoordinatorOnFallback) {
+      return (
+        <div
+          data-coordinator-fallback-banner="active"
+          className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+            <div className="flex min-w-0 flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge variant="warning" size="sm">
+                  <T>On fallback</T>
+                </Badge>
+              </div>
+              <p className="text-xs text-foreground">
+                {coordinatorActiveLabel && coordinatorPrimaryLabel ? (
+                  <T>
+                    Currently running on fallback model <Var>{coordinatorActiveLabel}</Var> instead
+                    of <Var>{coordinatorPrimaryLabel}</Var>.
+                  </T>
+                ) : coordinatorPrimaryLabel ? (
+                  <T>
+                    Currently running on a fallback model instead of{" "}
+                    <Var>{coordinatorPrimaryLabel}</Var>.
+                  </T>
+                ) : (
+                  <T>Currently running on a fallback model.</T>
+                )}
+              </p>
+            </div>
+          </div>
+          {canUpdateConfig && coordinatorPrimaryTarget !== null ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={coordinatorControlsDisabled}
+              onClick={() =>
+                void handleCoordinatorModelChange(coordinatorPrimaryTarget, {
+                  mode: "return_primary",
+                })
+              }
+            >
+              <RotateCcwIcon />
+              <T>Return to primary</T>
+            </Button>
+          ) : null}
+        </div>
+      );
+    }
+    if (isCoordinatorFallbackPending) {
+      return (
+        <div
+          data-coordinator-fallback-banner="pending"
+          className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="info" size="sm">
+                <T>Fallback pending</T>
+              </Badge>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                A switch to the fallback model is queued and will take effect once the current turn
+                finishes.
+              </T>
+            </p>
+          </div>
+          {canUpdateConfig ? (
+            <Button
+              size="xs"
+              variant="outline"
+              disabled={coordinatorControlsDisabled}
+              onClick={() =>
+                void handleCoordinatorModelChange(coordinatorModelSelection, {
+                  mode: "cancel_fallback",
+                })
+              }
+            >
+              <XIcon />
+              <T>Cancel fallback</T>
+            </Button>
+          ) : null}
+        </div>
+      );
+    }
+    return null;
+  };
+
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+      <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-6 py-5">
+        <section
+          aria-label={gt`Project metrics`}
+          data-overview-section="status-strip"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-3"
+        >
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1.5 text-xs">
+            {blockedTaskCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.("board", { boardStatus: "blocked" })}
+                className="inline-flex cursor-pointer items-baseline gap-1 font-medium text-destructive-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="font-semibold tabular-nums">{blockedTaskCount}</span>
+                <span>
+                  <T>blocked</T>
+                </span>
+              </button>
+            ) : null}
+            {unreadOutboxCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setOutboxFilter(urgentUnreadCount > 0 ? "urgent" : "unread");
+                  outboxSectionRef.current?.scrollIntoView({ block: "nearest" });
+                }}
+                className={cn(
+                  "inline-flex cursor-pointer items-baseline gap-1 font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  urgentUnreadCount > 0 ? "text-destructive-foreground" : "text-warning-foreground",
+                )}
+              >
+                <span className="font-semibold tabular-nums">{unreadOutboxCount}</span>
+                <span>
+                  <T>unread</T>
+                </span>
+              </button>
+            ) : null}
+            {inReviewTaskCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.("board", { boardStatus: "in_review" })}
+                className="inline-flex cursor-pointer items-baseline gap-1 text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="font-semibold tabular-nums">{inReviewTaskCount}</span>
+                <span className="text-muted-foreground">
+                  <T>in review</T>
+                </span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.("board", { boardStatus: "claimed" })}
+              className="inline-flex cursor-pointer items-baseline gap-1 text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <span className="font-semibold tabular-nums">{claimedTaskCount}</span>
+              <span className="text-muted-foreground">
+                <T>in flight</T>
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab?.("board", { boardStatus: "ready" })}
+              className="inline-flex cursor-pointer items-baseline gap-1 text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <span className="font-semibold tabular-nums">{readyTaskCount}</span>
+              <span className="text-muted-foreground">
+                <T>ready</T>
+              </span>
+            </button>
+            <div className="flex flex-wrap items-baseline gap-x-2 text-muted-foreground">
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.("memory")}
+                className="inline-flex cursor-pointer items-baseline gap-1 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="tabular-nums">{memoryFileCount}</span>
+                <span>
+                  <T>memory</T>
+                </span>
+              </button>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => onNavigateTab?.("artifacts")}
+                className="inline-flex cursor-pointer items-baseline gap-1 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                <span className="tabular-nums">{activeArtifactCount}</span>
+                <span>
+                  <T>artifacts</T>
+                </span>
+              </button>
+              {pendingInboxCount > 0 ? (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab?.("automation")}
+                    className="inline-flex cursor-pointer items-baseline gap-1 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                  >
+                    <span className="tabular-nums">{pendingInboxCount}</span>
+                    <span>
+                      <T>pending inbox</T>
+                    </span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          </div>
+
+          <Button size="xs" variant="ghost" onClick={() => setSettingsOpen(true)}>
+            <SlidersHorizontalIcon />
+            <T>Hub settings</T>
+          </Button>
+        </section>
+
         {activeCatchUpBrief !== null ? (
           <section
             aria-label={gt`Catch-Up Brief`}
             data-overview-section="catch-up-brief"
-            className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4"
+            className="flex flex-col gap-3 rounded-lg border border-border bg-card/60 p-4"
           >
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 flex-col gap-1">
@@ -1431,21 +1510,21 @@ export function ProjectHubOverviewTab({
             </div>
 
             {!catchUpBriefHasItems ? (
-              <p className="rounded-md border border-border/60 bg-background px-3 py-2.5 text-xs text-muted-foreground">
+              <p className="border-t border-border/70 pt-2.5 text-xs text-muted-foreground">
                 <T>All quiet since your last visit. No new task, outbox, or board updates.</T>
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 border-t border-border/70 pt-3 md:grid-cols-2">
                 {activeCatchUpBrief.completedTasksTotal > 0 ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                  <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <CheckCircle2Icon className="size-3.5 text-muted-foreground" />
                         <T>Completed Tasks</T>
                       </span>
-                      <Badge variant="success" size="sm">
+                      <span className="text-xs text-muted-foreground tabular-nums">
                         {activeCatchUpBrief.completedTasksTotal}
-                      </Badge>
+                      </span>
                     </div>
                     <div className="flex flex-col gap-1.5">
                       {activeCatchUpBrief.completedTasks.map((task) => (
@@ -1491,7 +1570,7 @@ export function ProjectHubOverviewTab({
                 ) : null}
 
                 {activeCatchUpBrief.blockedOrFailedTasksTotal > 0 ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                  <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <AlertTriangleIcon className="size-3.5 text-destructive-foreground" />
@@ -1540,7 +1619,7 @@ export function ProjectHubOverviewTab({
                 ) : null}
 
                 {activeCatchUpBrief.unreadOutboxTotal > 0 ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                  <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <BellIcon className="size-3.5 text-muted-foreground" />
@@ -1582,15 +1661,15 @@ export function ProjectHubOverviewTab({
                 ) : null}
 
                 {activeCatchUpBrief.recentDecisionsAndReviewsTotal > 0 ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                  <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <MessageSquareIcon className="size-3.5 text-muted-foreground" />
                         <T>Recent Decisions & Reviews</T>
                       </span>
-                      <Badge variant="secondary" size="sm">
+                      <span className="text-xs text-muted-foreground tabular-nums">
                         {activeCatchUpBrief.recentDecisionsAndReviewsTotal}
-                      </Badge>
+                      </span>
                     </div>
                     <div className="flex flex-col gap-1.5">
                       {activeCatchUpBrief.recentDecisionsAndReviews.map((post) => (
@@ -1622,15 +1701,15 @@ export function ProjectHubOverviewTab({
                 ) : null}
 
                 {activeCatchUpBrief.mergedPullRequestsTotal > 0 ? (
-                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                  <div className="flex flex-col gap-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                         <PullRequestGlyph.merged className="size-3.5 text-muted-foreground" />
                         <T>Merged Pull Requests</T>
                       </span>
-                      <Badge variant="success" size="sm">
+                      <span className="text-xs text-muted-foreground tabular-nums">
                         {activeCatchUpBrief.mergedPullRequestsTotal}
-                      </Badge>
+                      </span>
                     </div>
                     <div className="flex flex-col gap-1.5">
                       {activeCatchUpBrief.mergedPullRequests.map((pr) => {
@@ -1686,684 +1765,78 @@ export function ProjectHubOverviewTab({
           </section>
         ) : null}
 
-        <section
-          aria-label={gt`Project metrics`}
-          className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
-        >
-          {metrics.map((metric) => (
-            <div
-              key={metric.key}
-              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5"
-            >
-              <span className="text-xs text-muted-foreground">{metric.label}</span>
-              <span className="text-2xl font-semibold tabular-nums text-foreground">
-                {metric.value}
-              </span>
-            </div>
-          ))}
-        </section>
+        {renderCoordinatorFallbackBanner()}
 
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Project Goal & Coordinator</T>
-              </h2>
-              <p className="text-xs text-muted-foreground">
-                <T>Shared objective guiding the always-on coordinator and worker threads.</T>
-              </p>
-            </div>
+        {(suppression.suppressed || suppression.paused) && activeCatchUpBrief === null ? (
+          <div
+            role="status"
+            data-overview-banner="attention-suppression"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/8 px-3.5 py-2.5 text-xs"
+          >
             <div className="flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="outline"
-                disabled={waking}
-                onClick={() => void handleWake()}
-              >
-                <ZapIcon />
-                {waking ? <T>Waking...</T> : <T>Wake Coordinator</T>}
-              </Button>
-              {config?.coordinatorThreadId ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  render={
-                    <Link
-                      to="/$environmentId/$threadId"
-                      params={{
-                        environmentId,
-                        threadId: config.coordinatorThreadId,
-                      }}
-                    />
-                  }
-                >
-                  <ExternalLinkIcon />
-                  <T>Open Coordinator Thread</T>
-                </Button>
-              ) : null}
-            </div>
-          </div>
-
-          <Textarea
-            rows={3}
-            value={goalDraft}
-            onChange={(event) => setGoalDraft(event.target.value)}
-            placeholder={gt`Describe what this project is aiming to achieve, milestones, and priorities...`}
-            aria-label={gt`Project goal`}
-          />
-
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-xs text-muted-foreground">
-              {config?.updatedAt
-                ? gt`Updated ${{ when: formatHubTimestamp(config.updatedAt, resolveMessage) }}`
-                : ""}
-            </span>
-            <Button
-              size="sm"
-              disabled={!goalDirty || savingGoal}
-              onClick={() => void handleSaveGoal()}
-            >
-              {savingGoal ? <T>Saving...</T> : <T>Save Goal</T>}
-            </Button>
-          </div>
-
-          {supportsProjectHubFederation ? (
-            <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-sm font-medium text-foreground">
-                  <T>Allow cross-project messages</T>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  <T>
-                    Let Coordinators from other projects post updates and wake this project's
-                    Coordinator.
-                  </T>
-                </span>
-              </div>
-              <Switch
-                checked={allowCrossProjectMessages}
-                disabled={savingCrossProject || config === null || !canUpdateConfig}
-                aria-label={gt`Allow cross-project messages`}
-                onCheckedChange={(checked) => void handleCrossProjectMessagesChange(checked)}
-              />
-            </div>
-          ) : null}
-        </section>
-
-        <section
-          aria-label={gt`Politeness & Quiet Hours`}
-          data-overview-section="politeness-dnd"
-          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {suppression.suppressed ? (
-                <BellOffIcon className="size-4 text-muted-foreground" />
-              ) : (
-                <MoonIcon className="size-4 text-muted-foreground" />
-              )}
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Politeness & Quiet Hours</T>
-              </h2>
-              {suppression.suppressed ? (
-                <Badge variant="warning" size="sm">
-                  {suppression.activeReason === "quiet_hours" ? (
-                    <T>Quiet hours active</T>
-                  ) : (
-                    <T>DND active</T>
-                  )}
-                </Badge>
-              ) : suppression.paused ? (
-                <Badge variant="info" size="sm">
-                  <T>Paused for session</T>
-                </Badge>
-              ) : null}
-            </div>
-            {suppression.paused && canUpdateConfig ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={savingAttention || config === null}
-                onClick={() => void handleResumeSuppression()}
-              >
-                <BellOffIcon />
-                {suppression.pausedReason === "quiet_hours" ? (
-                  <T>Re-enable Quiet Hours</T>
-                ) : (
-                  <T>Re-enable DND</T>
-                )}
-              </Button>
-            ) : null}
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="flex flex-col justify-between gap-2 rounded-md border border-border/70 bg-background p-3">
-              <div className="flex flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Politeness level</T>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  <T>Controls digest cadence and proactive notifications.</T>
-                </span>
-              </div>
-              <ToggleGroup
-                value={[serverAttentionMode]}
-                onValueChange={(next) => {
-                  const picked = next[0];
-                  if (picked === "quiet" || picked === "balanced" || picked === "active") {
-                    void handleAttentionModeChange(picked);
-                  }
-                }}
-                aria-label={gt`Politeness level`}
-              >
-                {ATTENTION_MODES.map((mode) => (
-                  <Toggle
-                    key={mode.value}
-                    value={mode.value}
-                    disabled={savingAttention || config === null || !canUpdateConfig}
-                  >
-                    {resolveMessage(mode.label)}
-                  </Toggle>
-                ))}
-              </ToggleGroup>
-            </div>
-
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-background p-3">
-              <div className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-xs font-medium text-foreground">
-                  <T>Do Not Disturb</T>
-                </span>
-                <span className="text-xs text-muted-foreground">
-                  {suppression.paused && suppression.pausedUntil ? (
-                    <T>
-                      Paused until{" "}
-                      <Var>{formatHubTimestamp(suppression.pausedUntil, resolveMessage)}</Var> for
-                      this session.
-                    </T>
-                  ) : (
-                    <T>
-                      Defer non-urgent alerts; auto-pauses with a catch-up brief when you visit.
-                    </T>
-                  )}
-                </span>
-              </div>
-              <Switch
-                checked={suppression.manualDndEnabled}
-                disabled={savingAttention || config === null || !canUpdateConfig}
-                aria-label={gt`Do Not Disturb`}
-                onCheckedChange={(checked) => void handleDndToggle(Boolean(checked))}
-              />
-            </div>
-          </div>
-
-          <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background p-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-col gap-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-foreground">
-                    <T>Quiet hours</T>
-                  </span>
-                  {quietHoursEnabled ? (
-                    <Badge variant="outline" size="sm">
-                      {currentQuietHoursSummary}
-                    </Badge>
-                  ) : null}
-                </div>
-                <span className="text-xs text-muted-foreground">
-                  <T>
-                    Defer non-urgent alerts outside working hours and summarize on your next visit.
-                  </T>
-                </span>
-              </div>
-              <Switch
-                checked={quietHoursEnabled}
-                disabled={savingAttention || config === null || !canUpdateConfig}
-                aria-label={gt`Enable quiet hours`}
-                onCheckedChange={(checked) => void handleQuietHoursToggle(Boolean(checked))}
-              />
-            </div>
-
-            {quietHoursEnabled ? (
-              <div className="flex flex-col gap-2 pt-1">
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      <T>Start hour</T>
-                    </span>
-                    <Select
-                      value={String(quietStartHour)}
-                      onValueChange={(value) => {
-                        if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
-                      }}
-                      disabled={savingAttention || config === null || !canUpdateConfig}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`Quiet hours start`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {QUIET_HOURS_OPTIONS.map((hour) => (
-                          <SelectItem key={hour} value={String(hour)}>
-                            {formatHourLabel(hour)}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      <T>End hour</T>
-                    </span>
-                    <Select
-                      value={String(quietEndHour)}
-                      onValueChange={(value) => {
-                        if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
-                      }}
-                      disabled={savingAttention || config === null || !canUpdateConfig}
-                    >
-                      <SelectTrigger size="sm" aria-label={gt`Quiet hours end`}>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {QUIET_HOURS_OPTIONS.map((hour) => (
-                          <SelectItem key={hour} value={String(hour)}>
-                            {formatHourLabel(hour)}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <span className="text-xs text-muted-foreground">
-                      <T>Timezone (optional)</T>
-                    </span>
-                    <Input
-                      size="sm"
-                      value={quietTimezoneDraft}
-                      disabled={savingAttention || config === null || !canUpdateConfig}
-                      onChange={(event) => setQuietTimezoneDraft(event.target.value)}
-                      placeholder={snapshot.serverTimeZone ?? gt`Server local`}
-                      aria-label={gt`Quiet hours timezone`}
-                    />
-                  </div>
-                </div>
-                {!quietHoursRangeValid ? (
-                  <p className="text-xs text-destructive-foreground">
-                    <T>Start and end hours must be different when quiet hours are enabled.</T>
-                  </p>
-                ) : null}
-                {!timezoneValid ? (
-                  <p className="text-xs text-destructive-foreground">
-                    <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
-                  </p>
-                ) : null}
-                {quietHoursDirty ? (
-                  <div className="flex justify-end">
-                    <Button
-                      size="xs"
-                      disabled={
-                        savingAttention ||
-                        !quietHoursRangeValid ||
-                        !timezoneValid ||
-                        config === null ||
-                        !canUpdateConfig
-                      }
-                      onClick={() => void handleSaveQuietHours()}
-                    >
-                      {savingAttention ? <T>Saving...</T> : <T>Save quiet hours</T>}
-                    </Button>
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-          </div>
-        </section>
-
-        <section
-          aria-label={gt`Coordinator Model`}
-          data-overview-section="coordinator-model"
-          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
-        >
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <CpuIcon className="size-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Coordinator Model</T>
-              </h2>
-              {isCoordinatorOnFallback ? (
-                <Badge variant="warning" size="sm">
-                  <T>On fallback</T>
-                </Badge>
-              ) : isCoordinatorFallbackPending ? (
-                <Badge variant="info" size="sm">
-                  <T>Fallback pending</T>
-                </Badge>
-              ) : isCoordinatorSwitchPending ? (
-                <Badge variant="info" size="sm">
-                  <T>Switch pending</T>
-                </Badge>
-              ) : null}
-            </div>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Choose the primary model and reasoning level for the Project Coordinator. Saving a
-                change starts a fresh Coordinator session once any active turn finishes. Leave unset
-                to inherit the default model.
-              </T>
-            </p>
-          </div>
-
-          <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">
-                <T>Primary model</T>
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {coordinatorConfiguredLabel !== null ? (
-                  <T>Used for Coordinator sessions and future rotations.</T>
-                ) : (
-                  <T>Inherits the default model for this project.</T>
-                )}
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
-              {coordinatorPickerSelection && coordinatorModelOptionsByInstance ? (
+              <BellOffIcon className="size-3.5 shrink-0 text-warning-foreground" />
+              {suppression.paused ? (
                 <>
-                  <ProviderModelPicker
-                    environmentId={environmentId}
-                    workspaceCwd={workspaceRoot ?? null}
-                    activeInstanceId={coordinatorPickerSelection.instanceId}
-                    model={coordinatorPickerSelection.model}
-                    lockedProvider={null}
-                    instanceEntries={providerEntries}
-                    modelOptionsByInstance={coordinatorModelOptionsByInstance}
-                    isComposerOwned={false}
-                    disabled={coordinatorControlsDisabled}
-                    triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                    triggerAriaLabel={gt`Coordinator model`}
-                    {...(coordinatorModelSelection === null
-                      ? {
-                          triggerLabel: gt({
-                            context: "coordinator model preference unset",
-                          })`Inherit default`,
-                        }
-                      : {})}
-                    onOpenProviderSetup={(instanceId) => {
-                      void navigate({
-                        to: "/settings/providers",
-                        search: { environmentId, instanceId },
-                      });
-                    }}
-                    onInstanceModelChange={(instanceId, model) => {
-                      const nextSelection = pickModelSelection(
-                        coordinatorModelSelection,
-                        instanceId,
-                        model,
-                      );
-                      if (
-                        !isCoordinatorOnFallback &&
-                        !isCoordinatorFallbackPending &&
-                        coordinatorModelSelection !== null &&
-                        nextSelection === coordinatorModelSelection
-                      ) {
-                        return;
-                      }
-                      void handleCoordinatorModelChange(nextSelection);
-                    }}
-                  />
-                  {coordinatorModelSelection !== null && coordinatorActiveEntry !== null ? (
-                    <TraitsPicker
-                      provider={coordinatorActiveEntry.driverKind}
-                      instanceId={coordinatorModelSelection.instanceId}
-                      models={coordinatorActiveEntry.models}
-                      model={coordinatorModelSelection.model}
-                      modelOptions={coordinatorModelSelection.options ?? []}
-                      allowPromptInjectedEffort={false}
-                      disabled={coordinatorControlsDisabled}
-                      triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                      onModelOptionsChange={(options) =>
-                        void handleCoordinatorModelChange(
-                          createModelSelection(
-                            coordinatorModelSelection.instanceId,
-                            coordinatorModelSelection.model,
-                            options,
-                          ),
-                        )
-                      }
-                    />
-                  ) : null}
-                  {coordinatorModelSelection !== null ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={coordinatorControlsDisabled}
-                      aria-label={gt`Reset coordinator model to default`}
-                      onClick={() => void handleCoordinatorModelChange(null)}
-                    >
-                      <RotateCcwIcon />
-                      <T context="clear model override">Clear</T>
-                    </Button>
+                  <Badge variant="info" size="sm">
+                    <T>Paused for session</T>
+                  </Badge>
+                  {suppression.pausedUntil ? (
+                    <span className="text-muted-foreground">
+                      <T>
+                        Paused until{" "}
+                        <Var>{formatHubTimestamp(suppression.pausedUntil, resolveMessage)}</Var> for
+                        this session.
+                      </T>
+                    </span>
                   ) : null}
                 </>
               ) : (
-                <span className="text-xs text-muted-foreground">
-                  <T>No providers available</T>
-                </span>
+                <>
+                  <Badge variant="warning" size="sm">
+                    {suppression.activeReason === "quiet_hours" ? (
+                      <T>Quiet hours active</T>
+                    ) : (
+                      <T>DND active</T>
+                    )}
+                  </Badge>
+                  <span className="text-muted-foreground">
+                    <T>Non-urgent coordinator alerts are currently suppressed.</T>
+                  </span>
+                </>
               )}
             </div>
-          </div>
-
-          {isCoordinatorOnFallback ? (
-            <div
-              data-coordinator-fallback-banner="active"
-              className="flex flex-col gap-2 rounded-md border border-warning/40 bg-warning/10 p-3 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="flex min-w-0 items-start gap-2">
-                <AlertTriangleIcon className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
-                <p className="text-xs text-foreground">
-                  {coordinatorActiveLabel && coordinatorPrimaryLabel ? (
-                    <T>
-                      Currently running on fallback model <Var>{coordinatorActiveLabel}</Var>{" "}
-                      instead of <Var>{coordinatorPrimaryLabel}</Var>.
-                    </T>
-                  ) : coordinatorPrimaryLabel ? (
-                    <T>
-                      Currently running on a fallback model instead of{" "}
-                      <Var>{coordinatorPrimaryLabel}</Var>.
-                    </T>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {suppression.paused && canUpdateConfig ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={savingAttention || config === null}
+                  onClick={() => void handleResumeSuppression()}
+                >
+                  {suppression.pausedReason === "quiet_hours" ? (
+                    <T>Re-enable Quiet Hours</T>
                   ) : (
-                    <T>Currently running on a fallback model.</T>
+                    <T>Re-enable DND</T>
                   )}
-                </p>
-              </div>
-              {canUpdateConfig && coordinatorPrimaryTarget !== null ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={coordinatorControlsDisabled}
-                  onClick={() =>
-                    void handleCoordinatorModelChange(coordinatorPrimaryTarget, {
-                      mode: "return_primary",
-                    })
-                  }
-                >
-                  <RotateCcwIcon />
-                  <T>Return to primary</T>
                 </Button>
               ) : null}
+              <Button size="xs" variant="ghost" onClick={() => setSettingsOpen(true)}>
+                <T>Configure</T>
+              </Button>
             </div>
-          ) : isCoordinatorFallbackPending ? (
-            <div
-              data-coordinator-fallback-banner="pending"
-              className="flex flex-col gap-2 rounded-md border border-border/70 bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  A switch to the fallback model is queued and will take effect once the current
-                  turn finishes.
-                </T>
-              </p>
-              {canUpdateConfig ? (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={coordinatorControlsDisabled}
-                  onClick={() =>
-                    void handleCoordinatorModelChange(coordinatorModelSelection, {
-                      mode: "cancel_fallback",
-                    })
-                  }
-                >
-                  <XIcon />
-                  <T>Cancel fallback</T>
-                </Button>
-              ) : null}
-            </div>
-          ) : isCoordinatorSwitchPending && coordinatorActiveLabel && coordinatorConfiguredLabel ? (
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Active session is running on <Var>{coordinatorActiveLabel}</Var>; switching to{" "}
-                <Var>{coordinatorConfiguredLabel}</Var> after the current turn finishes.
-              </T>
-            </p>
-          ) : null}
-        </section>
-
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <CpuIcon className="size-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Worker Model Preferences</T>
-              </h2>
-            </div>
-            <p className="text-xs text-muted-foreground">
-              <T>
-                Choose preferred models and reasoning levels for delegated implementation and code
-                review workers. Leave unset to inherit the default model.
-              </T>
-            </p>
           </div>
+        ) : null}
 
-          <div className="flex flex-col gap-2">
-            {WORKER_MODEL_ROLES.map((roleItem) => {
-              const selection = workerModelPreferences[roleItem.role];
-              const pickerSelection = selection ?? fallbackWorkerSelection;
-              const activeEntry = pickerSelection
-                ? (providerEntries.find(
-                    (entry) => entry.instanceId === pickerSelection.instanceId,
-                  ) ?? null)
-                : null;
-              const modelOptionsByInstance = pickerSelection
-                ? getCustomModelOptionsByInstance(
-                    environmentSettings,
-                    providers,
-                    pickerSelection.instanceId,
-                    pickerSelection.model,
-                  )
-                : null;
-              const isBusy = busyWorkerRoles.has(roleItem.role);
-              const controlsDisabled = isBusy || config === null || !canUpdateConfig;
-
-              return (
-                <div
-                  key={roleItem.role}
-                  className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="text-sm font-medium text-foreground">
-                      {resolveMessage(roleItem.title)}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {resolveMessage(roleItem.description)}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
-                    {pickerSelection && modelOptionsByInstance ? (
-                      <>
-                        <ProviderModelPicker
-                          environmentId={environmentId}
-                          workspaceCwd={workspaceRoot ?? null}
-                          activeInstanceId={pickerSelection.instanceId}
-                          model={pickerSelection.model}
-                          lockedProvider={null}
-                          instanceEntries={providerEntries}
-                          modelOptionsByInstance={modelOptionsByInstance}
-                          isComposerOwned={false}
-                          disabled={controlsDisabled}
-                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                          triggerAriaLabel={resolveMessage(roleItem.pickerAriaLabel)}
-                          {...(selection === null
-                            ? {
-                                triggerLabel: gt({
-                                  context: "worker model preference unset",
-                                })`Inherit default`,
-                              }
-                            : {})}
-                          onOpenProviderSetup={(instanceId) => {
-                            void navigate({
-                              to: "/settings/providers",
-                              search: { environmentId, instanceId },
-                            });
-                          }}
-                          onInstanceModelChange={(instanceId, model) => {
-                            const nextSelection = pickModelSelection(selection, instanceId, model);
-                            if (selection !== null && nextSelection === selection) return;
-                            void handleWorkerModelChange(roleItem.role, nextSelection);
-                          }}
-                        />
-                        {selection !== null && activeEntry !== null ? (
-                          <TraitsPicker
-                            provider={activeEntry.driverKind}
-                            instanceId={selection.instanceId}
-                            models={activeEntry.models}
-                            model={selection.model}
-                            modelOptions={selection.options ?? []}
-                            allowPromptInjectedEffort={false}
-                            disabled={controlsDisabled}
-                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
-                            onModelOptionsChange={(options) =>
-                              void handleWorkerModelChange(
-                                roleItem.role,
-                                createModelSelection(
-                                  selection.instanceId,
-                                  selection.model,
-                                  options,
-                                ),
-                              )
-                            }
-                          />
-                        ) : null}
-                        {selection !== null ? (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={controlsDisabled}
-                            aria-label={resolveMessage(roleItem.resetAriaLabel)}
-                            onClick={() => void handleWorkerModelChange(roleItem.role, null)}
-                          >
-                            <RotateCcwIcon />
-                            <T context="clear model override">Clear</T>
-                          </Button>
-                        ) : null}
-                      </>
-                    ) : (
-                      <span className="text-xs text-muted-foreground">
-                        <T>No providers available</T>
-                      </span>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </section>
-
-        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+        <section
+          ref={outboxSectionRef}
+          aria-label={gt`Outbox Notifications`}
+          data-overview-section="outbox"
+          className="flex flex-col gap-3"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <BellIcon className="size-4 text-muted-foreground" />
+            <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-foreground">
-                <T>Outbox Notifications</T>
+                <T>Needs your attention</T>
               </h2>
               {urgentUnreadCount > 0 ? (
                 <Badge variant="destructive" size="sm">
@@ -2373,11 +1846,11 @@ export function ProjectHubOverviewTab({
                 </Badge>
               ) : null}
               {unreadOutboxCount > 0 ? (
-                <Badge variant="warning" size="sm">
+                <span className="text-xs text-muted-foreground tabular-nums">
                   <T>
                     <Var>{unreadOutboxCount}</Var> unread
                   </T>
-                </Badge>
+                </span>
               ) : null}
             </div>
             <ToggleGroup
@@ -2421,7 +1894,7 @@ export function ProjectHubOverviewTab({
           ) : null}
 
           {visibleOutbox.length === 0 ? (
-            <p className="py-4 text-center text-xs text-muted-foreground">
+            <p className="border-t border-border py-6 text-center text-xs text-muted-foreground">
               {outboxFilter === "all" ? (
                 <T>No outbox notifications yet.</T>
               ) : outboxFilter === "urgent" ? (
@@ -2431,138 +1904,156 @@ export function ProjectHubOverviewTab({
               )}
             </p>
           ) : (
-            <div className="flex flex-col gap-2">
-              {visibleOutbox.map((message) => {
-                const isUnread = message.status === "pending" || message.status === "delivered";
-                const isBusy = busyOutboxId === message.id;
-                const trimmedBody = message.body.trim();
-                const isLongBody = isLongOutboxBody(trimmedBody);
-                const isExpanded = expandedOutboxIds.has(message.id);
-                return (
-                  <div
-                    key={message.id}
-                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3"
-                  >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                        <Badge variant={outboxLevelBadgeVariant(message.level)} size="sm">
-                          {outboxLevelLabel(message.level, resolveMessage)}
-                        </Badge>
-                        <span className="text-sm font-medium text-foreground">{message.title}</span>
-                        {message.status === "pending" && message.deliverAfter ? (
-                          <Badge variant="outline" size="sm">
-                            <T>Deferred</T>
-                          </Badge>
-                        ) : message.status === "suppressed" ? (
-                          <Badge variant="outline" size="sm">
-                            <T>Suppressed</T>
-                          </Badge>
-                        ) : message.status === "dismissed" ? (
-                          <Badge variant="outline" size="sm">
-                            <T>Dismissed</T>
-                          </Badge>
-                        ) : isUnread && outboxFilter === "all" ? (
-                          <Badge variant="info" size="sm">
-                            <T>Unread</T>
-                          </Badge>
-                        ) : null}
-                        <span className="text-xs text-muted-foreground">
-                          {formatHubTimestamp(message.createdAt, resolveMessage)}
-                        </span>
-                        {message.status === "pending" && message.deliverAfter ? (
-                          <span className="text-xs text-muted-foreground">
-                            {gt`Deferred until ${{ when: formatHubTimestamp(message.deliverAfter, resolveMessage) }}`}
-                          </span>
-                        ) : null}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        {isUnread && canMarkOutboxRead ? (
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            disabled={isBusy}
-                            onClick={() => void handleMarkRead(message.id)}
-                          >
-                            <CheckIcon />
-                            <T>Mark Read</T>
-                          </Button>
-                        ) : null}
-                        {message.status !== "dismissed" && canDismissOutbox ? (
-                          <Button
-                            size="xs"
-                            variant="ghost"
-                            disabled={isBusy}
-                            onClick={() => void handleDismiss(message.id)}
-                          >
-                            <XIcon />
-                            <T>Dismiss</T>
-                          </Button>
-                        ) : null}
-                      </div>
-                    </div>
-
-                    {trimmedBody.length > 0 ? (
-                      <div className="flex min-w-0 flex-col gap-1.5">
-                        <div
-                          className={
-                            isLongBody && !isExpanded
-                              ? "relative max-h-36 min-w-0 overflow-hidden"
-                              : "min-w-0 overflow-hidden"
-                          }
-                        >
-                          <ChatMarkdown
-                            text={message.body}
-                            cwd={workspaceRoot}
-                            environmentId={environmentId}
-                            lineBreaks
-                            headingLevelOffset={3}
-                            className={OUTBOX_MARKDOWN_COMPACT_CLASS}
-                          />
-                          {isLongBody && !isExpanded ? (
-                            <div
-                              aria-hidden
-                              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent"
+            <div className="flex flex-col border-t border-border">
+              <div className="divide-y divide-border/70">
+                {visibleOutbox.map((message) => {
+                  const isUnread = message.status === "pending" || message.status === "delivered";
+                  const isBusy = busyOutboxId === message.id;
+                  const trimmedBody = message.body.trim();
+                  const isLongBody = isLongOutboxBody(trimmedBody);
+                  const isExpanded = expandedOutboxIds.has(message.id);
+                  const showSeverityBadge =
+                    message.level === "urgent" || message.level === "attention";
+                  return (
+                    <div
+                      key={message.id}
+                      data-outbox-message-id={message.id}
+                      className="flex flex-col gap-2 py-3.5"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                          {isUnread ? (
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "size-1.5 shrink-0 rounded-full",
+                                message.level === "urgent"
+                                  ? "bg-destructive-foreground"
+                                  : "bg-primary",
+                              )}
                             />
                           ) : null}
+                          <span className="text-sm font-medium text-foreground">
+                            {message.title}
+                          </span>
+                          {showSeverityBadge ? (
+                            <Badge variant={outboxLevelBadgeVariant(message.level)} size="sm">
+                              {outboxLevelLabel(message.level, resolveMessage)}
+                            </Badge>
+                          ) : null}
+                          {message.status === "pending" && message.deliverAfter ? (
+                            <Badge variant="outline" size="sm">
+                              <T>Deferred</T>
+                            </Badge>
+                          ) : message.status === "suppressed" ? (
+                            <Badge variant="outline" size="sm">
+                              <T>Suppressed</T>
+                            </Badge>
+                          ) : message.status === "dismissed" ? (
+                            <Badge variant="outline" size="sm">
+                              <T>Dismissed</T>
+                            </Badge>
+                          ) : null}
+                          {message.status === "pending" && message.deliverAfter ? (
+                            <span className="text-xs text-muted-foreground">
+                              {gt`Deferred until ${{ when: formatHubTimestamp(message.deliverAfter, resolveMessage) }}`}
+                            </span>
+                          ) : null}
                         </div>
-                        {isLongBody ? (
-                          <div className="flex flex-wrap items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="text-xs text-muted-foreground tabular-nums">
+                            {formatHubTimestamp(message.createdAt, resolveMessage)}
+                          </span>
+                          {isUnread && canMarkOutboxRead ? (
                             <Button
-                              size="xs"
+                              size="micro"
                               variant="ghost"
-                              aria-expanded={isExpanded}
-                              onClick={() => toggleOutboxExpanded(message.id)}
+                              disabled={isBusy}
+                              onClick={() => void handleMarkRead(message.id)}
                             >
-                              {isExpanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
-                              {isExpanded ? <T>Show less</T> : <T>Read more</T>}
+                              <CheckIcon />
+                              <T>Mark Read</T>
                             </Button>
+                          ) : null}
+                          {message.status !== "dismissed" && canDismissOutbox ? (
                             <Button
-                              size="xs"
+                              size="micro"
                               variant="ghost"
-                              onClick={() => setReadingOutboxId(message.id)}
+                              disabled={isBusy}
+                              onClick={() => void handleDismiss(message.id)}
                             >
-                              <Maximize2Icon />
-                              <T>Read full brief</T>
+                              <XIcon />
+                              <T>Dismiss</T>
                             </Button>
-                          </div>
-                        ) : null}
+                          ) : null}
+                        </div>
                       </div>
-                    ) : null}
 
-                    <OutboxQuestionChoices
-                      environmentId={environmentId}
-                      message={message}
-                      supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
-                      onAnswered={applyOutboxMessageUpdate}
-                    />
-                  </div>
-                );
-              })}
+                      {trimmedBody.length > 0 ? (
+                        <div className={cn("flex min-w-0 flex-col gap-1.5", isUnread && "ps-3.5")}>
+                          <div
+                            className={
+                              isLongBody && !isExpanded
+                                ? "relative max-h-36 min-w-0 overflow-hidden"
+                                : "min-w-0 overflow-hidden"
+                            }
+                          >
+                            <ChatMarkdown
+                              text={message.body}
+                              cwd={workspaceRoot}
+                              environmentId={environmentId}
+                              lineBreaks
+                              headingLevelOffset={3}
+                              className={OUTBOX_MARKDOWN_COMPACT_CLASS}
+                            />
+                            {isLongBody && !isExpanded ? (
+                              <div
+                                aria-hidden
+                                className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent"
+                              />
+                            ) : null}
+                          </div>
+                          {isLongBody ? (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                aria-expanded={isExpanded}
+                                onClick={() => toggleOutboxExpanded(message.id)}
+                              >
+                                {isExpanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                                {isExpanded ? <T>Show less</T> : <T>Read more</T>}
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                onClick={() => setReadingOutboxId(message.id)}
+                              >
+                                <Maximize2Icon />
+                                <T>Read full brief</T>
+                              </Button>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+
+                      <div className={cn(isUnread && "ps-3.5")}>
+                        <OutboxQuestionChoices
+                          environmentId={environmentId}
+                          message={message}
+                          supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                          onAnswered={applyOutboxMessageUpdate}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
 
               {loadOlderOutboxError !== null ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
                 >
                   <span className="min-w-0 flex-1 wrap-anywhere">{loadOlderOutboxError}</span>
                   <Button
@@ -2577,8 +2068,8 @@ export function ProjectHubOverviewTab({
               ) : null}
 
               {outboxHasMore || outboxTotalCount > visibleOutbox.length ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                  <span className="text-xs text-muted-foreground">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 pt-3">
+                  <span className="text-xs text-muted-foreground tabular-nums">
                     {gt`Showing ${{ shown: visibleOutbox.length }} of ${{ total: outboxTotalCount }}`}
                   </span>
                   {outboxHasMore ? (
@@ -2597,284 +2088,663 @@ export function ProjectHubOverviewTab({
           )}
         </section>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <ClockIcon className="size-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  <T>Active Timers & Follow-ups</T>
-                </h2>
-                <Badge variant="secondary" size="sm">
-                  {activeTimers.length}
-                </Badge>
-              </div>
-              <Button size="xs" variant="outline" onClick={() => setShowTimerForm((prev) => !prev)}>
-                <PlusIcon />
-                {showTimerForm ? <T>Close</T> : <T>Add Timer</T>}
+        <section
+          aria-label={gt`Project Goal`}
+          data-overview-section="project-goal"
+          className="flex flex-col gap-2.5 border-t border-border pt-5"
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-sm font-semibold text-foreground">
+              <T>Project Goal</T>
+            </h2>
+            {config?.updatedAt ? (
+              <span className="text-xs text-muted-foreground">
+                {gt`Updated ${{ when: formatHubTimestamp(config.updatedAt, resolveMessage) }}`}
+              </span>
+            ) : null}
+          </div>
+
+          <Textarea
+            rows={3}
+            value={goalDraft}
+            onChange={(event) => setGoalDraft(event.target.value)}
+            placeholder={gt`Describe what this project is aiming to achieve, milestones, and priorities...`}
+            aria-label={gt`Project goal`}
+          />
+
+          {goalDirty || savingGoal ? (
+            <div className="flex justify-end">
+              <Button
+                size="xs"
+                disabled={!goalDirty || savingGoal}
+                onClick={() => void handleSaveGoal()}
+              >
+                {savingGoal ? <T>Saving...</T> : <T>Save Goal</T>}
               </Button>
             </div>
+          ) : null}
+        </section>
 
-            {showTimerForm ? (
-              <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background p-3">
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  <Select
-                    value={timerMode}
-                    onValueChange={(value) => {
-                      if (value !== null) setTimerMode(value as TimerFormMode);
-                    }}
-                  >
-                    <SelectTrigger size="sm" aria-label={gt`Timer type`}>
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectPopup>
-                      <SelectItem value="followup">
-                        <T>One-shot Follow-up</T>
-                      </SelectItem>
-                      <SelectItem value="interval">
-                        <T>Interval Timer</T>
-                      </SelectItem>
-                      <SelectItem value="fixed_time">
-                        <T>Daily Fixed Time</T>
-                      </SelectItem>
-                    </SelectPopup>
-                  </Select>
-                  {timerMode === "fixed_time" ? (
-                    <Input
-                      size="sm"
-                      value={timerTimeOfDay}
-                      onChange={(event) => setTimerTimeOfDay(event.target.value)}
-                      placeholder={gt`HH:MM (e.g. 09:00)`}
-                      aria-label={gt`Time of day`}
-                    />
-                  ) : (
-                    <Input
-                      size="sm"
-                      type="number"
-                      min={1}
-                      value={timerMinutes}
-                      onChange={(event) => setTimerMinutes(event.target.value)}
-                      placeholder={
-                        timerMode === "followup" ? gt`Delay (minutes)` : gt`Every (minutes)`
-                      }
-                      aria-label={gt`Minutes`}
-                    />
-                  )}
-                </div>
-                {timerMode === "fixed_time" ? (
-                  <p className="text-xs text-muted-foreground">
-                    {fixedTimeTimezone === undefined
-                      ? gt`Runs daily in the server's local timezone`
-                      : gt`Runs daily in ${{ timezone: fixedTimeTimezone }}`}
-                  </p>
-                ) : null}
-                <Input
-                  size="sm"
-                  value={timerTitle}
-                  onChange={(event) => setTimerTitle(event.target.value)}
-                  placeholder={gt`Timer title (e.g. Check CI status)`}
-                />
-                <Textarea
-                  rows={2}
-                  size="sm"
-                  value={timerPromptHint}
-                  onChange={(event) => setTimerPromptHint(event.target.value)}
-                  placeholder={gt`Prompt hint for the coordinator when this fires...`}
-                />
-                <Input
-                  size="sm"
-                  value={timerCancelKey}
-                  onChange={(event) => setTimerCancelKey(event.target.value)}
-                  placeholder={gt`Optional cancel-on-event key`}
-                />
-                <div className="flex justify-end gap-2">
-                  <Button size="xs" variant="ghost" onClick={() => setShowTimerForm(false)}>
-                    <T>Cancel</T>
-                  </Button>
-                  <Button
-                    size="xs"
-                    disabled={creatingTimer || !timerTitle.trim()}
-                    onClick={() => void handleCreateTimer()}
-                  >
-                    {creatingTimer ? <T>Scheduling...</T> : <T>Schedule Timer</T>}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
-
-            {snapshot.timers.length === 0 ? (
-              <p className="py-4 text-center text-xs text-muted-foreground">
-                <T>No timers configured. Add a follow-up or recurring interval check.</T>
-              </p>
+        <footer
+          data-overview-section="settings-summary"
+          className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border pt-4 text-xs text-muted-foreground"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              <T>
+                Alerts: <Var>{attentionModeLabel}</Var>
+              </T>
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>
+              <T>
+                Coordinator: <Var>{coordinatorConfiguredLabel ?? gt`Default`}</Var>
+              </T>
+            </span>
+            <span aria-hidden="true">·</span>
+            {onNavigateTab ? (
+              <button
+                type="button"
+                onClick={() => onNavigateTab("automation")}
+                className="cursor-pointer hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+              >
+                {activeTimersSummary}
+              </button>
             ) : (
-              <div className="flex flex-col gap-2">
-                {snapshot.timers.map((timer) => {
-                  const status = projectHubTimerStatus(timer);
-                  const isNightlyDreamTimer = timer.id === snapshot.nightlyDreamTimerId;
-                  return (
-                    <div
-                      key={timer.id}
-                      className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
-                    >
-                      <div className="flex min-w-0 flex-1 flex-col gap-1">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
-                            {timerKindLabel(timer.kind, resolveMessage)}
-                          </Badge>
-                          <span className="truncate text-sm font-medium text-foreground">
-                            {timer.title}
-                          </span>
-                        </div>
-                        {timer.promptHint ? (
-                          <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
-                        ) : null}
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                          <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
-                          {timer.nextFireAt && timer.enabled ? (
-                            <span>
-                              <T>
-                                Next:{" "}
-                                <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
-                              </T>
-                            </span>
-                          ) : null}
-                          {status === "paused" ? (
-                            <span>
-                              <T>Paused</T>
-                            </span>
-                          ) : status === "fired" ? (
-                            <span>
-                              <T>Fired</T>
-                            </span>
-                          ) : status === "canceled" ? (
-                            <span>
-                              <T>Canceled</T>
-                            </span>
-                          ) : null}
-                        </div>
-                      </div>
-                      {status === "active" ? (
-                        <Button
-                          size="icon-xs"
-                          variant="ghost-destructive"
-                          aria-label={gt`Cancel timer ${{ title: timer.title }}`}
-                          disabled={busyTimerId === timer.id}
-                          onClick={() => void handleCancelTimer(timer.id)}
-                        >
-                          <Trash2Icon />
-                        </Button>
-                      ) : status === "paused" && !isNightlyDreamTimer ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-label={gt`Resume timer ${{ title: timer.title }}`}
-                          disabled={busyTimerId === timer.id || !canResumeTimer}
-                          onClick={() => void handleResumeTimer(timer.id)}
-                        >
-                          <PlayIcon />
-                          <T>Resume</T>
-                        </Button>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
+              <span>{activeTimersSummary}</span>
             )}
-          </section>
+          </div>
 
-          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
-            <div className="flex items-center gap-2">
-              <InboxIcon className="size-4 text-muted-foreground" />
-              <h2 className="text-sm font-semibold text-foreground">
-                <T>Recent Event Inbox</T>
-              </h2>
-              <Badge variant="secondary" size="sm">
-                {snapshot.recentInbox.length}
-              </Badge>
-            </div>
+          <Button size="xs" variant="ghost" onClick={() => setSettingsOpen(true)}>
+            <T>Configure</T>
+            <ArrowRightIcon />
+          </Button>
+        </footer>
+      </div>
 
-            {snapshot.recentInbox.length === 0 ? (
-              <p className="py-4 text-center text-xs text-muted-foreground">
-                <T>No inbox events recorded yet.</T>
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {snapshot.recentInbox.slice(0, 20).map((event) => {
-                  const payloadRecord =
-                    event.kind === "cross_project_message" &&
-                    event.payload !== null &&
-                    typeof event.payload === "object" &&
-                    !Array.isArray(event.payload)
-                      ? (event.payload as Readonly<Record<string, unknown>>)
-                      : null;
-                  const rawCrossProjectSource = payloadRecord?.sourceProjectTitle;
-                  const crossProjectSource =
-                    typeof rawCrossProjectSource === "string" &&
-                    rawCrossProjectSource.trim().length > 0
-                      ? rawCrossProjectSource.trim()
-                      : null;
-                  return (
-                    <div
-                      key={event.id}
-                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-3 py-2"
+      <Sheet open={settingsOpen} onOpenChange={setSettingsOpen}>
+        <SheetPopup side="right">
+          <SheetHeader>
+            <SheetTitle>
+              <T>Hub Settings</T>
+            </SheetTitle>
+            <SheetDescription>
+              <T>Notification cadence, model overrides, and project hub lifecycle.</T>
+            </SheetDescription>
+          </SheetHeader>
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col divide-y divide-border px-6 pb-6">
+              <section
+                aria-label={gt`Politeness & Quiet Hours`}
+                data-overview-section="politeness-dnd"
+                className="flex flex-col gap-3.5 py-4 first:pt-2"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Politeness & Quiet Hours</T>
+                    </h3>
+                    {suppression.suppressed ? (
+                      <Badge variant="warning" size="sm">
+                        {suppression.activeReason === "quiet_hours" ? (
+                          <T>Quiet hours active</T>
+                        ) : (
+                          <T>DND active</T>
+                        )}
+                      </Badge>
+                    ) : suppression.paused ? (
+                      <Badge variant="info" size="sm">
+                        <T>Paused for session</T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  {suppression.paused && canUpdateConfig ? (
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={savingAttention || config === null}
+                      onClick={() => void handleResumeSuppression()}
                     >
-                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                        <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
-                          {event.status}
-                        </Badge>
-                        {event.kind === "cross_project_message" ? (
-                          <Badge variant="info" size="sm">
-                            <T>Cross-project</T>
-                          </Badge>
-                        ) : null}
-                        <span className="font-mono text-xs text-foreground">{event.kind}</span>
-                        <span className="text-xs text-muted-foreground">
-                          {crossProjectSource
-                            ? gt`from ${{ source: crossProjectSource }}`
-                            : `(${event.sourceType})`}
+                      <BellOffIcon />
+                      {suppression.pausedReason === "quiet_hours" ? (
+                        <T>Re-enable Quiet Hours</T>
+                      ) : (
+                        <T>Re-enable DND</T>
+                      )}
+                    </Button>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Politeness level</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Controls digest cadence and proactive notifications.</T>
+                    </span>
+                  </div>
+                  <ToggleGroup
+                    value={[serverAttentionMode]}
+                    onValueChange={(next) => {
+                      const picked = next[0];
+                      if (picked === "quiet" || picked === "balanced" || picked === "active") {
+                        void handleAttentionModeChange(picked);
+                      }
+                    }}
+                    aria-label={gt`Politeness level`}
+                  >
+                    {ATTENTION_MODES.map((mode) => (
+                      <Toggle
+                        key={mode.value}
+                        value={mode.value}
+                        disabled={savingAttention || config === null || !canUpdateConfig}
+                      >
+                        {resolveMessage(mode.label)}
+                      </Toggle>
+                    ))}
+                  </ToggleGroup>
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Do Not Disturb</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {suppression.paused && suppression.pausedUntil ? (
+                        <T>
+                          Paused until{" "}
+                          <Var>{formatHubTimestamp(suppression.pausedUntil, resolveMessage)}</Var>{" "}
+                          for this session.
+                        </T>
+                      ) : (
+                        <T>
+                          Defer non-urgent alerts; auto-pauses with a catch-up brief when you visit.
+                        </T>
+                      )}
+                    </span>
+                  </div>
+                  <Switch
+                    checked={suppression.manualDndEnabled}
+                    disabled={savingAttention || config === null || !canUpdateConfig}
+                    aria-label={gt`Do Not Disturb`}
+                    onCheckedChange={(checked) => void handleDndToggle(Boolean(checked))}
+                  />
+                </div>
+
+                <div className="flex flex-col gap-2.5 pt-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-col gap-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-medium text-foreground">
+                          <T>Quiet hours</T>
                         </span>
+                        {quietHoursEnabled ? (
+                          <span className="text-xs text-muted-foreground">
+                            {currentQuietHoursSummary}
+                          </span>
+                        ) : null}
                       </div>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {formatHubTimestamp(event.createdAt, resolveMessage)}
+                      <span className="text-xs text-muted-foreground">
+                        <T>
+                          Defer non-urgent alerts outside working hours and summarize on your next
+                          visit.
+                        </T>
                       </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </div>
+                    <Switch
+                      checked={quietHoursEnabled}
+                      disabled={savingAttention || config === null || !canUpdateConfig}
+                      aria-label={gt`Enable quiet hours`}
+                      onCheckedChange={(checked) => void handleQuietHoursToggle(Boolean(checked))}
+                    />
+                  </div>
 
-        {canDisableHub ? (
-          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4 sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex flex-col gap-1">
-              <div className="flex items-center gap-2">
-                <PowerIcon className="size-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  <T>Turn off Project Hub</T>
-                </h2>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                <T>
-                  Stop Coordinator wakes and scheduled timers for this project. All Memory, Board,
-                  Artifacts, and settings stay intact so you can turn it back on anytime.
-                </T>
-              </p>
-            </div>
-            <div className="flex shrink-0 items-center">
-              <Button
-                size="sm"
-                variant="destructive-outline"
-                disabled={disablingHub}
-                onClick={() => setConfirmDisableOpen(true)}
+                  {quietHoursEnabled ? (
+                    <div className="flex flex-col gap-2 pt-1">
+                      <div className="grid grid-cols-2 gap-2.5">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs text-muted-foreground">
+                            <T>Start hour</T>
+                          </span>
+                          <Select
+                            value={String(quietStartHour)}
+                            onValueChange={(value) => {
+                              if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
+                            }}
+                            disabled={savingAttention || config === null || !canUpdateConfig}
+                          >
+                            <SelectTrigger size="sm" aria-label={gt`Quiet hours start`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {QUIET_HOURS_OPTIONS.map((hour) => (
+                                <SelectItem key={hour} value={String(hour)}>
+                                  {formatHourLabel(hour)}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <span className="text-xs text-muted-foreground">
+                            <T>End hour</T>
+                          </span>
+                          <Select
+                            value={String(quietEndHour)}
+                            onValueChange={(value) => {
+                              if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
+                            }}
+                            disabled={savingAttention || config === null || !canUpdateConfig}
+                          >
+                            <SelectTrigger size="sm" aria-label={gt`Quiet hours end`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectPopup>
+                              {QUIET_HOURS_OPTIONS.map((hour) => (
+                                <SelectItem key={hour} value={String(hour)}>
+                                  {formatHourLabel(hour)}
+                                </SelectItem>
+                              ))}
+                            </SelectPopup>
+                          </Select>
+                        </div>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-xs text-muted-foreground">
+                          <T>Timezone (optional)</T>
+                        </span>
+                        <Input
+                          size="sm"
+                          value={quietTimezoneDraft}
+                          disabled={savingAttention || config === null || !canUpdateConfig}
+                          onChange={(event) => setQuietTimezoneDraft(event.target.value)}
+                          placeholder={snapshot.serverTimeZone ?? gt`Server local`}
+                          aria-label={gt`Quiet hours timezone`}
+                        />
+                      </div>
+                      {!quietHoursRangeValid ? (
+                        <p className="text-xs text-destructive-foreground">
+                          <T>Start and end hours must be different when quiet hours are enabled.</T>
+                        </p>
+                      ) : null}
+                      {!timezoneValid ? (
+                        <p className="text-xs text-destructive-foreground">
+                          <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                        </p>
+                      ) : null}
+                      {quietHoursDirty ? (
+                        <div className="flex justify-end">
+                          <Button
+                            size="xs"
+                            disabled={
+                              savingAttention ||
+                              !quietHoursRangeValid ||
+                              !timezoneValid ||
+                              config === null ||
+                              !canUpdateConfig
+                            }
+                            onClick={() => void handleSaveQuietHours()}
+                          >
+                            {savingAttention ? <T>Saving...</T> : <T>Save quiet hours</T>}
+                          </Button>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              </section>
+
+              <section
+                aria-label={gt`Coordinator Model`}
+                data-overview-section="coordinator-model"
+                className="flex flex-col gap-3 py-4"
               >
-                <PowerIcon />
-                <T>Turn off Hub</T>
-              </Button>
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Coordinator Model</T>
+                    </h3>
+                    {isCoordinatorSwitchPending ? (
+                      <Badge variant="info" size="sm">
+                        <T>Switch pending</T>
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Choose the primary model and reasoning level for the Project Coordinator.
+                      Saving a change starts a fresh Coordinator session once any active turn
+                      finishes. Leave unset to inherit the default model.
+                    </T>
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Primary model</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {coordinatorConfiguredLabel !== null ? (
+                        <T>Used for Coordinator sessions and future rotations.</T>
+                      ) : (
+                        <T>Inherits the default model for this project.</T>
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {coordinatorPickerSelection && coordinatorModelOptionsByInstance ? (
+                      <>
+                        <ProviderModelPicker
+                          environmentId={environmentId}
+                          workspaceCwd={workspaceRoot ?? null}
+                          activeInstanceId={coordinatorPickerSelection.instanceId}
+                          model={coordinatorPickerSelection.model}
+                          lockedProvider={null}
+                          instanceEntries={providerEntries}
+                          modelOptionsByInstance={coordinatorModelOptionsByInstance}
+                          isComposerOwned={false}
+                          disabled={coordinatorControlsDisabled}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          triggerAriaLabel={gt`Coordinator model`}
+                          {...(coordinatorModelSelection === null
+                            ? {
+                                triggerLabel: gt({
+                                  context: "coordinator model preference unset",
+                                })`Inherit default`,
+                              }
+                            : {})}
+                          onOpenProviderSetup={(instanceId) => {
+                            void navigate({
+                              to: "/settings/providers",
+                              search: { environmentId, instanceId },
+                            });
+                          }}
+                          onInstanceModelChange={(instanceId, model) => {
+                            const nextSelection = pickModelSelection(
+                              coordinatorModelSelection,
+                              instanceId,
+                              model,
+                            );
+                            if (
+                              !isCoordinatorOnFallback &&
+                              !isCoordinatorFallbackPending &&
+                              coordinatorModelSelection !== null &&
+                              nextSelection === coordinatorModelSelection
+                            ) {
+                              return;
+                            }
+                            void handleCoordinatorModelChange(nextSelection);
+                          }}
+                        />
+                        {coordinatorModelSelection !== null && coordinatorActiveEntry !== null ? (
+                          <TraitsPicker
+                            provider={coordinatorActiveEntry.driverKind}
+                            instanceId={coordinatorModelSelection.instanceId}
+                            models={coordinatorActiveEntry.models}
+                            model={coordinatorModelSelection.model}
+                            modelOptions={coordinatorModelSelection.options ?? []}
+                            allowPromptInjectedEffort={false}
+                            disabled={coordinatorControlsDisabled}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onModelOptionsChange={(options) =>
+                              void handleCoordinatorModelChange(
+                                createModelSelection(
+                                  coordinatorModelSelection.instanceId,
+                                  coordinatorModelSelection.model,
+                                  options,
+                                ),
+                              )
+                            }
+                          />
+                        ) : null}
+                        {coordinatorModelSelection !== null ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={coordinatorControlsDisabled}
+                            aria-label={gt`Reset coordinator model to default`}
+                            onClick={() => void handleCoordinatorModelChange(null)}
+                          >
+                            <RotateCcwIcon />
+                            <T context="clear model override">Clear</T>
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        <T>No providers available</T>
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {renderCoordinatorFallbackBanner()}
+                {isCoordinatorSwitchPending &&
+                coordinatorActiveLabel &&
+                coordinatorConfiguredLabel ? (
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Active session is running on <Var>{coordinatorActiveLabel}</Var>; switching to{" "}
+                      <Var>{coordinatorConfiguredLabel}</Var> after the current turn finishes.
+                    </T>
+                  </p>
+                ) : null}
+              </section>
+
+              <section
+                aria-label={gt`Worker Model Preferences`}
+                data-overview-section="worker-models"
+                className="flex flex-col gap-3 py-4"
+              >
+                <div className="flex flex-col gap-1">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    <T>Worker Model Preferences</T>
+                  </h3>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Choose preferred models and reasoning levels for delegated implementation and
+                      code review workers. Leave unset to inherit the default model.
+                    </T>
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-3">
+                  {WORKER_MODEL_ROLES.map((roleItem) => {
+                    const selection = workerModelPreferences[roleItem.role];
+                    const pickerSelection = selection ?? fallbackWorkerSelection;
+                    const activeEntry = pickerSelection
+                      ? (providerEntries.find(
+                          (entry) => entry.instanceId === pickerSelection.instanceId,
+                        ) ?? null)
+                      : null;
+                    const modelOptionsByInstance = pickerSelection
+                      ? getCustomModelOptionsByInstance(
+                          environmentSettings,
+                          providers,
+                          pickerSelection.instanceId,
+                          pickerSelection.model,
+                        )
+                      : null;
+                    const isBusy = busyWorkerRoles.has(roleItem.role);
+                    const controlsDisabled = isBusy || config === null || !canUpdateConfig;
+
+                    return (
+                      <div key={roleItem.role} className="flex flex-col gap-2">
+                        <div className="flex flex-col gap-0.5">
+                          <span className="text-xs font-medium text-foreground">
+                            {resolveMessage(roleItem.title)}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {resolveMessage(roleItem.description)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {pickerSelection && modelOptionsByInstance ? (
+                            <>
+                              <ProviderModelPicker
+                                environmentId={environmentId}
+                                workspaceCwd={workspaceRoot ?? null}
+                                activeInstanceId={pickerSelection.instanceId}
+                                model={pickerSelection.model}
+                                lockedProvider={null}
+                                instanceEntries={providerEntries}
+                                modelOptionsByInstance={modelOptionsByInstance}
+                                isComposerOwned={false}
+                                disabled={controlsDisabled}
+                                triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                                triggerAriaLabel={resolveMessage(roleItem.pickerAriaLabel)}
+                                {...(selection === null
+                                  ? {
+                                      triggerLabel: gt({
+                                        context: "worker model preference unset",
+                                      })`Inherit default`,
+                                    }
+                                  : {})}
+                                onOpenProviderSetup={(instanceId) => {
+                                  void navigate({
+                                    to: "/settings/providers",
+                                    search: { environmentId, instanceId },
+                                  });
+                                }}
+                                onInstanceModelChange={(instanceId, model) => {
+                                  const nextSelection = pickModelSelection(
+                                    selection,
+                                    instanceId,
+                                    model,
+                                  );
+                                  if (selection !== null && nextSelection === selection) return;
+                                  void handleWorkerModelChange(roleItem.role, nextSelection);
+                                }}
+                              />
+                              {selection !== null && activeEntry !== null ? (
+                                <TraitsPicker
+                                  provider={activeEntry.driverKind}
+                                  instanceId={selection.instanceId}
+                                  models={activeEntry.models}
+                                  model={selection.model}
+                                  modelOptions={selection.options ?? []}
+                                  allowPromptInjectedEffort={false}
+                                  disabled={controlsDisabled}
+                                  triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                                  onModelOptionsChange={(options) =>
+                                    void handleWorkerModelChange(
+                                      roleItem.role,
+                                      createModelSelection(
+                                        selection.instanceId,
+                                        selection.model,
+                                        options,
+                                      ),
+                                    )
+                                  }
+                                />
+                              ) : null}
+                              {selection !== null ? (
+                                <Button
+                                  size="xs"
+                                  variant="ghost"
+                                  disabled={controlsDisabled}
+                                  aria-label={resolveMessage(roleItem.resetAriaLabel)}
+                                  onClick={() => void handleWorkerModelChange(roleItem.role, null)}
+                                >
+                                  <RotateCcwIcon />
+                                  <T context="clear model override">Clear</T>
+                                </Button>
+                              ) : null}
+                            </>
+                          ) : (
+                            <span className="text-xs text-muted-foreground">
+                              <T>No providers available</T>
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+
+              {supportsProjectHubFederation ? (
+                <section className="flex items-center justify-between gap-3 py-4">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Allow cross-project messages</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      <T>
+                        Let Coordinators from other projects post updates and wake this project's
+                        Coordinator.
+                      </T>
+                    </span>
+                  </div>
+                  <Switch
+                    checked={allowCrossProjectMessages}
+                    disabled={savingCrossProject || config === null || !canUpdateConfig}
+                    aria-label={gt`Allow cross-project messages`}
+                    onCheckedChange={(checked) => void handleCrossProjectMessagesChange(checked)}
+                  />
+                </section>
+              ) : null}
+
+              {onNavigateTab ? (
+                <section className="flex items-center justify-between gap-3 py-4">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Scheduled Automations & Event Inbox</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {activeTimersSummary}
+                      {pendingInboxCount > 0
+                        ? ` · ${gt`${{ count: pendingInboxCount }} pending inbox`}`
+                        : ""}
+                    </span>
+                  </div>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => {
+                      setSettingsOpen(false);
+                      onNavigateTab("automation");
+                    }}
+                  >
+                    <T>Open Automation</T>
+                  </Button>
+                </section>
+              ) : null}
+
+              {canDisableHub ? (
+                <section className="flex flex-col gap-3 py-4">
+                  <div className="flex flex-col gap-1">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Turn off Project Hub</T>
+                    </h3>
+                    <p className="text-xs text-muted-foreground">
+                      <T>
+                        Stop Coordinator wakes and scheduled timers for this project. All Memory,
+                        Board, Artifacts, and settings stay intact so you can turn it back on
+                        anytime.
+                      </T>
+                    </p>
+                  </div>
+                  <div className="flex items-center">
+                    <Button
+                      size="sm"
+                      variant="destructive-outline"
+                      disabled={disablingHub}
+                      onClick={() => setConfirmDisableOpen(true)}
+                    >
+                      <PowerIcon />
+                      <T>Turn off Hub</T>
+                    </Button>
+                  </div>
+                </section>
+              ) : null}
             </div>
-          </section>
-        ) : null}
-      </div>
+          </ScrollArea>
+        </SheetPopup>
+      </Sheet>
 
       <AlertDialog
         open={confirmDisableOpen}
@@ -2927,11 +2797,22 @@ export function ProjectHubOverviewTab({
               <DialogHeader>
                 <div className="flex flex-wrap items-center gap-2 pe-8">
                   <Badge variant={outboxLevelBadgeVariant(readingOutboxMessage.level)} size="sm">
-                    {readingOutboxMessage.level}
+                    {outboxLevelLabel(readingOutboxMessage.level, resolveMessage)}
                   </Badge>
-                  <Badge variant="outline" size="sm">
-                    {readingOutboxMessage.status}
-                  </Badge>
+                  {readingOutboxMessage.status === "pending" &&
+                  readingOutboxMessage.deliverAfter ? (
+                    <Badge variant="outline" size="sm">
+                      <T>Deferred</T>
+                    </Badge>
+                  ) : readingOutboxMessage.status === "suppressed" ? (
+                    <Badge variant="outline" size="sm">
+                      <T>Suppressed</T>
+                    </Badge>
+                  ) : readingOutboxMessage.status === "dismissed" ? (
+                    <Badge variant="outline" size="sm">
+                      <T>Dismissed</T>
+                    </Badge>
+                  ) : null}
                   <span className="text-xs text-muted-foreground">
                     {formatHubTimestamp(readingOutboxMessage.createdAt, resolveMessage)}
                   </span>

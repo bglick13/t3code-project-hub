@@ -44,6 +44,7 @@ import {
   HashIcon,
   ListChecksIcon,
   MessageSquareIcon,
+  MoreHorizontalIcon,
   PlusIcon,
   RotateCcwIcon,
   SearchIcon,
@@ -69,6 +70,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
 import { Kbd } from "../ui/kbd";
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from "../ui/menu";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -108,6 +110,17 @@ const TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "completed", label: msg({ context: "board task status" })`Completed` },
   { value: "failed", label: msg({ context: "board task status" })`Failed` },
 ];
+
+const TASK_STATUS_DOT_CLASSES: Record<ProjectBoardTaskDisplayStatus, string> = {
+  waiting: "bg-muted-foreground/50",
+  ready: "bg-info-foreground",
+  claimed: "bg-warning-foreground",
+  blocked: "bg-destructive-foreground",
+  in_review: "bg-warning-foreground",
+  completed: "bg-success-foreground",
+  failed: "bg-destructive-foreground",
+  canceled: "bg-muted-foreground/50",
+};
 
 const TASK_STATUS_LABELS: Record<ProjectBoardTaskDisplayStatus, string | Msg> = {
   waiting: msg({ context: "board task status" })`Waiting`,
@@ -220,11 +233,19 @@ export function ProjectHubBoardTab({
   projectId,
   workspaceRoot,
   snapshot,
+  requestedStatusFilter,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly workspaceRoot?: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
+  readonly requestedStatusFilter?:
+    | {
+        readonly status: TaskStatusFilter;
+        readonly nonce: number;
+      }
+    | null
+    | undefined;
 }) {
   const gt = useGT();
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
@@ -235,7 +256,16 @@ export function ProjectHubBoardTab({
 
   const [boardView, setBoardView] = useState<BoardView>("tasks");
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
+  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>(
+    requestedStatusFilter?.status ?? "all",
+  );
+  const nextStatusFilterNonce = requestedStatusFilter?.nonce ?? 0;
+  const [syncedStatusFilterNonce, setSyncedStatusFilterNonce] = useState(nextStatusFilterNonce);
+  if (requestedStatusFilter && syncedStatusFilterNonce !== nextStatusFilterNonce) {
+    setSyncedStatusFilterNonce(nextStatusFilterNonce);
+    setBoardView("tasks");
+    setStatusFilter(requestedStatusFilter.status);
+  }
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedLabels, setSelectedLabels] = useState<ReadonlyArray<string>>([]);
   const [labelPopoverOpen, setLabelPopoverOpen] = useState(false);
@@ -1132,6 +1162,117 @@ export function ProjectHubBoardTab({
     );
   };
 
+  const renderTaskRowActions = (task: ProjectBoardTask, isFocused: boolean) => {
+    const isBusy = busyTaskId === task.id;
+    const inReview = task.review !== undefined;
+    const isTerminal =
+      task.status === "completed" || task.status === "failed" || task.status === "canceled";
+    const showComplete = canOperateTasks && !isTerminal;
+    const showUnassign = canOperateTasks && task.status === "claimed" && !inReview;
+    const showReopen = canUpdateTasks && (isTerminal || inReview);
+    const showFail = canOperateTasks && !isTerminal;
+    const showCancel = canUpdateTasks && !isTerminal;
+    const hasSecondaryMutations = showUnassign || showReopen || showFail || showCancel;
+    const showOverflowMenu = hasSecondaryMutations || task.claimedByThreadId !== null;
+    if (!showComplete && !showOverflowMenu) {
+      return null;
+    }
+
+    return (
+      <div className="flex shrink-0 items-center gap-1 opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+        {showComplete ? (
+          <Button
+            size="micro"
+            variant="ghost"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "complete")}
+          >
+            {inReview ? (
+              <>
+                <PullRequestGlyph.merged />
+                <T>Mark Landed</T>
+              </>
+            ) : (
+              <>
+                <CheckCircle2Icon />
+                <T>Complete</T>
+              </>
+            )}
+          </Button>
+        ) : showReopen ? (
+          <Button
+            size="micro"
+            variant="ghost"
+            disabled={isBusy}
+            onClick={() => void handleTaskAction(task, "reopen")}
+          >
+            <RotateCcwIcon />
+            {gt({ context: "reopen board task" })`Reopen`}
+          </Button>
+        ) : null}
+        {showOverflowMenu ? (
+          <Menu>
+            <MenuTrigger
+              aria-label={gt`More actions for task #${{ seq: task.seq }}`}
+              render={<Button size="icon-micro" variant="ghost" disabled={isBusy} />}
+            >
+              <MoreHorizontalIcon className="size-3.5" />
+            </MenuTrigger>
+            <MenuPopup align="end">
+              <MenuItem onClick={() => setFocusedTaskId(isFocused ? null : task.id)}>
+                <MessageSquareIcon />
+                {isFocused
+                  ? gt({ context: "close board task detail" })`Close details`
+                  : gt({ context: "open board task detail" })`Details`}
+              </MenuItem>
+              {task.claimedByThreadId ? (
+                <MenuItem
+                  render={
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId,
+                        threadId: task.claimedByThreadId,
+                      }}
+                    />
+                  }
+                >
+                  <ExternalLinkIcon />
+                  {workerThreadTitles.get(task.claimedByThreadId) ?? <T>Worker Thread</T>}
+                </MenuItem>
+              ) : null}
+              {hasSecondaryMutations ? <MenuSeparator /> : null}
+              {showUnassign ? (
+                <MenuItem onClick={() => void handleTaskAction(task, "release")}>
+                  <UnlockIcon />
+                  <T>Unassign</T>
+                </MenuItem>
+              ) : null}
+              {showReopen ? (
+                <MenuItem onClick={() => void handleTaskAction(task, "reopen")}>
+                  <RotateCcwIcon />
+                  {gt({ context: "reopen board task" })`Reopen`}
+                </MenuItem>
+              ) : null}
+              {showFail ? (
+                <MenuItem variant="destructive" onClick={() => void handleTaskAction(task, "fail")}>
+                  <XCircleIcon />
+                  <T>Fail</T>
+                </MenuItem>
+              ) : null}
+              {showCancel ? (
+                <MenuItem onClick={() => void handleTaskAction(task, "cancel")}>
+                  <XIcon />
+                  {gt({ context: "cancel board task" })`Cancel`}
+                </MenuItem>
+              ) : null}
+            </MenuPopup>
+          </Menu>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderPostCard = (
     post: ProjectBoardPost,
     options?: { readonly inTaskDetail?: boolean },
@@ -1143,7 +1284,7 @@ export function ProjectHubBoardTab({
       <div
         key={post.id}
         data-board-post-id={post.id}
-        className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
+        className="flex min-w-0 flex-col gap-1.5 py-3"
       >
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
@@ -1319,16 +1460,16 @@ export function ProjectHubBoardTab({
           >
             <Toggle value="tasks">
               {gt({ context: "board view tab" })`Tasks`}
-              <Badge variant="secondary" size="sm">
+              <span className="text-xs font-normal text-muted-foreground tabular-nums">
                 {boardFilter.matchedTaskCount}
-              </Badge>
+              </span>
             </Toggle>
             <Toggle value="posts">
               {gt({ context: "board view tab" })`Posts`}
               {activeChannel === null ? (
-                <Badge variant="secondary" size="sm">
+                <span className="text-xs font-normal text-muted-foreground tabular-nums">
                   {boardFilter.matchedPostCount}
-                </Badge>
+                </span>
               ) : null}
             </Toggle>
           </ToggleGroup>
@@ -1769,9 +1910,9 @@ export function ProjectHubBoardTab({
             </div>
 
             <ScrollArea className="min-h-0 flex-1">
-              <div className="flex min-w-0 flex-col gap-2.5 px-6 py-4">
+              <div className="flex min-w-0 flex-col">
                 {filteredTasks.length === 0 ? (
-                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                  <div className="flex flex-col items-center gap-2 px-6 py-8 text-center">
                     <p className="text-xs text-muted-foreground">
                       {boardFilter.hasSearchQuery ? (
                         <T>No tasks match your search.</T>
@@ -1788,214 +1929,147 @@ export function ProjectHubBoardTab({
                     ) : null}
                   </div>
                 ) : (
-                  filteredTasks.map((task) => {
-                    const isFocused = focusedTaskId === task.id;
-                    const channel = channelById.get(task.channelId);
-                    const displayStatus = boardTaskDisplayStatus(task);
-                    const shortReviewHeadSha = task.review?.headSha?.trim().slice(0, 7) || null;
-                    const linkedPostCount = linkedPostCountByTaskId.get(task.id) ?? 0;
-                    const updatedLabel = formatHubTimestamp(task.updatedAt, resolveMessage);
-                    return (
-                      <div
-                        key={task.id}
-                        data-board-task-id={task.id}
-                        className={
-                          isFocused
-                            ? "flex min-w-0 flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
-                            : "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
-                        }
-                      >
-                        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
-                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-expanded={isFocused}
-                              onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
-                              className="inline-flex min-w-0 max-w-full cursor-pointer items-baseline gap-1.5 rounded-sm text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-                            >
-                              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                                #{task.seq}
-                              </span>
-                              <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
-                                {task.title}
-                              </span>
-                            </button>
-                            <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
-                              {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
-                            </Badge>
-                            {task.reviewRound > 0 ? (
-                              <Badge variant="outline" size="sm">
-                                {gt({
-                                  context: "board task review round",
-                                })`Round ${{ round: task.reviewRound }}/${{
-                                  max: baseMaxReviewRounds + (task.reviewBonusRounds ?? 0),
-                                }}`}
-                              </Badge>
-                            ) : null}
-                            {task.reviewRound >=
-                              baseMaxReviewRounds + (task.reviewBonusRounds ?? 0) &&
-                            canGrantReviewRound ? (
-                              <Button
-                                size="micro"
-                                variant="outline"
-                                disabled={busyTaskId === task.id}
-                                onClick={() => void handleGrantReviewRound(task)}
-                              >
-                                {gt({ context: "grant extra review round button" })`+1 round`}
-                              </Button>
-                            ) : null}
-                            {shortReviewHeadSha !== null ? (
-                              <Badge
-                                variant="outline"
-                                size="sm"
-                                title={task.review?.headSha ?? undefined}
-                              >
-                                <span className="font-mono">{shortReviewHeadSha}</span>
-                              </Badge>
-                            ) : null}
-                            <Badge variant="outline" size="sm">
-                              {`P${task.priority}`}
-                            </Badge>
-                            {channel && activeChannel === null ? (
-                              <Badge variant="secondary" size="sm">
-                                #{channel.name}
-                              </Badge>
-                            ) : null}
-                          </div>
-                          <Button
-                            size="micro"
-                            variant={isFocused ? "secondary" : "ghost"}
-                            onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
-                          >
-                            <MessageSquareIcon />
-                            {linkedPostCount > 0
-                              ? gt`Details (${{ count: linkedPostCount }})`
-                              : gt({ context: "open board task detail" })`Details`}
-                          </Button>
-                        </div>
-
-                        {task.description ? (
-                          <div className="min-w-0 overflow-hidden">
-                            <ChatMarkdown
-                              text={task.description}
-                              cwd={workspaceRoot}
-                              environmentId={environmentId}
-                              lineBreaks
-                              headingLevelOffset={3}
-                              className={BOARD_MARKDOWN_MUTED_CLASS}
-                            />
-                          </div>
-                        ) : null}
-
-                        {task.resultSummary ? (
-                          <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
-                            <T>
-                              <span className="font-medium">Result:</span>{" "}
-                              <Var>
-                                <div className="min-w-0 overflow-hidden">
-                                  <ChatMarkdown
-                                    text={task.resultSummary}
-                                    cwd={workspaceRoot}
-                                    environmentId={environmentId}
-                                    lineBreaks
-                                    headingLevelOffset={3}
-                                    className={BOARD_MARKDOWN_FOREGROUND_CLASS}
-                                  />
-                                </div>
-                              </Var>
-                            </T>
-                          </div>
-                        ) : null}
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {task.labels.map((label) => {
-                            const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
-                            return (
-                              <Badge
-                                key={label}
-                                variant={isSelectedLabel ? "secondary" : "outline"}
-                                size="sm"
-                                render={
-                                  <button
-                                    type="button"
-                                    aria-pressed={isSelectedLabel}
-                                    onClick={() => handleToggleLabel(label)}
-                                  />
-                                }
-                              >
-                                {label}
-                              </Badge>
-                            );
-                          })}
-                          {task.dependsOn.map((depId) => {
-                            const dep = taskById.get(depId);
-                            const depLabel = dep ? `#${dep.seq}` : depId.slice(0, 8);
-                            return (
-                              <Badge key={depId} variant="secondary" size="sm">
-                                <T>
-                                  depends: <Var>{depLabel}</Var>
-                                </T>
-                              </Badge>
-                            );
-                          })}
-                          {(() => {
-                            const leaseAlert =
-                              task.status === "claimed"
-                                ? getTaskLeaseAlert(task.leaseExpiresAt, taskLeaseNowMs)
-                                : null;
-                            if (leaseAlert === null) return null;
-                            return (
-                              <Badge variant="warning" size="sm">
-                                {leaseAlert === "expired" ? (
-                                  <T>Claim expired</T>
-                                ) : (
-                                  <T>
-                                    Expiring{" "}
-                                    <Var>
-                                      {formatHubTimestamp(
-                                        task.leaseExpiresAt,
-                                        resolveMessage,
-                                        taskLeaseNowMs,
-                                      )}
-                                    </Var>
-                                  </T>
+                  <div className="divide-y divide-border/70">
+                    {filteredTasks.map((task) => {
+                      const isFocused = focusedTaskId === task.id;
+                      const channel = channelById.get(task.channelId);
+                      const displayStatus = boardTaskDisplayStatus(task);
+                      const linkedPostCount = linkedPostCountByTaskId.get(task.id) ?? 0;
+                      const updatedLabel = formatHubTimestamp(task.updatedAt, resolveMessage);
+                      const leaseAlert =
+                        task.status === "claimed"
+                          ? getTaskLeaseAlert(task.leaseExpiresAt, taskLeaseNowMs)
+                          : null;
+                      const maxReviewRounds = baseMaxReviewRounds + (task.reviewBonusRounds ?? 0);
+                      const workerTitle = task.claimedByThreadId
+                        ? (workerThreadTitles.get(task.claimedByThreadId) ?? null)
+                        : null;
+                      const labelSummary =
+                        task.labels.length > 0
+                          ? task.labels.length > 2
+                            ? `${task.labels.slice(0, 2).join(", ")} +${task.labels.length - 2}`
+                            : task.labels.join(", ")
+                          : null;
+                      return (
+                        <div
+                          key={task.id}
+                          data-board-task-id={task.id}
+                          className={cn(
+                            "group flex min-w-0 items-start justify-between gap-3 px-6 py-3 transition-colors",
+                            isFocused ? "bg-accent/50" : "hover:bg-accent/30",
+                          )}
+                        >
+                          <div className="flex min-w-0 flex-1 flex-col gap-1">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-2 shrink-0 rounded-full",
+                                  TASK_STATUS_DOT_CLASSES[displayStatus],
                                 )}
-                              </Badge>
-                            );
-                          })()}
-                          {task.claimedByThreadId ? (
-                            <Button
-                              size="micro"
-                              variant="outline"
-                              render={
-                                <Link
-                                  to="/$environmentId/$threadId"
-                                  params={{
-                                    environmentId,
-                                    threadId: task.claimedByThreadId,
-                                  }}
-                                />
-                              }
-                            >
-                              <ExternalLinkIcon />
-                              {workerThreadTitles.get(task.claimedByThreadId) ?? (
-                                <T>Worker Thread</T>
-                              )}
-                            </Button>
-                          ) : null}
-                        </div>
+                              />
+                              <button
+                                type="button"
+                                aria-expanded={isFocused}
+                                onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
+                                className="inline-flex min-w-0 max-w-full cursor-pointer items-baseline gap-1.5 rounded-sm text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+                              >
+                                <span className="shrink-0 font-mono text-xs text-muted-foreground tabular-nums">
+                                  #{task.seq}
+                                </span>
+                                <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
+                                  {task.title}
+                                </span>
+                              </button>
+                              {task.priority <= 1 ? (
+                                <Badge
+                                  variant={task.priority === 0 ? "destructive" : "warning"}
+                                  size="sm"
+                                >
+                                  {`P${task.priority}`}
+                                </Badge>
+                              ) : null}
+                              {leaseAlert !== null ? (
+                                <Badge variant="warning" size="sm">
+                                  {leaseAlert === "expired" ? (
+                                    <T>Claim expired</T>
+                                  ) : (
+                                    <T>
+                                      Expiring{" "}
+                                      <Var>
+                                        {formatHubTimestamp(
+                                          task.leaseExpiresAt,
+                                          resolveMessage,
+                                          taskLeaseNowMs,
+                                        )}
+                                      </Var>
+                                    </T>
+                                  )}
+                                </Badge>
+                              ) : null}
+                              {task.reviewRound >= maxReviewRounds && canGrantReviewRound ? (
+                                <Button
+                                  size="micro"
+                                  variant="outline"
+                                  disabled={busyTaskId === task.id}
+                                  onClick={() => void handleGrantReviewRound(task)}
+                                >
+                                  {gt({ context: "grant extra review round button" })`+1 round`}
+                                </Button>
+                              ) : null}
+                            </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                          <span className="text-xs text-muted-foreground">
-                            <T>
-                              Updated <Var>{updatedLabel}</Var>
-                            </T>
-                          </span>
-                          {renderTaskActions(task)}
+                            {task.description ? (
+                              <div className="min-w-0 ps-4 line-clamp-2 overflow-hidden">
+                                <ChatMarkdown
+                                  text={task.description}
+                                  cwd={workspaceRoot}
+                                  environmentId={environmentId}
+                                  lineBreaks
+                                  headingLevelOffset={3}
+                                  className={BOARD_MARKDOWN_MUTED_CLASS}
+                                />
+                              </div>
+                            ) : null}
+
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 ps-4 text-xs text-muted-foreground">
+                              <span>
+                                {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
+                                {workerTitle ? ` · ${workerTitle}` : ""}
+                              </span>
+                              {task.reviewRound > 0 ? (
+                                <span className="tabular-nums">
+                                  {gt({
+                                    context: "board task review round",
+                                  })`Round ${{ round: task.reviewRound }}/${{
+                                    max: maxReviewRounds,
+                                  }}`}
+                                </span>
+                              ) : null}
+                              {channel && activeChannel === null ? (
+                                <span>#{channel.name}</span>
+                              ) : null}
+                              {labelSummary ? <span>{labelSummary}</span> : null}
+                              {linkedPostCount > 0 ? (
+                                <span className="tabular-nums">
+                                  {gt`${plural(
+                                    { count: linkedPostCount },
+                                    {
+                                      one: part`${{ count: linkedPostCount }} post`,
+                                      other: part`${{ count: linkedPostCount }} posts`,
+                                    },
+                                  )}`}
+                                </span>
+                              ) : null}
+                              <span className="tabular-nums">{updatedLabel}</span>
+                            </div>
+                          </div>
+
+                          {renderTaskRowActions(task, isFocused)}
                         </div>
-                      </div>
-                    );
-                  })
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             </ScrollArea>
@@ -2109,7 +2183,8 @@ export function ProjectHubBoardTab({
 
                     {focusedTask.labels.length > 0 ||
                     focusedTask.dependsOn.length > 0 ||
-                    focusedTask.claimedByThreadId !== null ? (
+                    focusedTask.claimedByThreadId !== null ||
+                    (focusedTask.status === "claimed" && focusedTask.leaseExpiresAt !== null) ? (
                       <div className="flex flex-wrap items-center gap-1.5">
                         {focusedTask.labels.map((label) => {
                           const isSelectedLabel = selectedLabelsLower.has(label.toLowerCase());
@@ -2141,6 +2216,48 @@ export function ProjectHubBoardTab({
                             </Badge>
                           );
                         })}
+                        {focusedTask.status === "claimed" && focusedTask.leaseExpiresAt !== null
+                          ? (() => {
+                              const detailLeaseAlert = getTaskLeaseAlert(
+                                focusedTask.leaseExpiresAt,
+                                taskLeaseNowMs,
+                              );
+                              if (detailLeaseAlert !== null) {
+                                return (
+                                  <Badge variant="warning" size="sm">
+                                    {detailLeaseAlert === "expired" ? (
+                                      <T>Claim expired</T>
+                                    ) : (
+                                      <T>
+                                        Expiring{" "}
+                                        <Var>
+                                          {formatHubTimestamp(
+                                            focusedTask.leaseExpiresAt,
+                                            resolveMessage,
+                                            taskLeaseNowMs,
+                                          )}
+                                        </Var>
+                                      </T>
+                                    )}
+                                  </Badge>
+                                );
+                              }
+                              return (
+                                <span className="text-xs text-muted-foreground">
+                                  <T>
+                                    Claim active until{" "}
+                                    <Var>
+                                      {formatHubTimestamp(
+                                        focusedTask.leaseExpiresAt,
+                                        resolveMessage,
+                                        taskLeaseNowMs,
+                                      )}
+                                    </Var>
+                                  </T>
+                                </span>
+                              );
+                            })()
+                          : null}
                         {focusedTask.claimedByThreadId ? (
                           <Button
                             size="micro"
@@ -2218,7 +2335,11 @@ export function ProjectHubBoardTab({
                           </p>
                         )
                       ) : (
-                        taskDetailPosts.map((post) => renderPostCard(post, { inTaskDetail: true }))
+                        <div className="divide-y divide-border/70 border-t border-border/70">
+                          {taskDetailPosts.map((post) =>
+                            renderPostCard(post, { inTaskDetail: true }),
+                          )}
+                        </div>
                       )}
 
                       {loadOlderPostsError !== null ? (
@@ -2299,11 +2420,11 @@ export function ProjectHubBoardTab({
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex min-w-0 flex-col gap-2.5 px-6 py-4">
+            <div className="flex min-w-0 flex-col px-6 py-2">
               {scopedHistoryError !== null ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                  className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
                 >
                   <span className="min-w-0 flex-1 wrap-anywhere">{scopedHistoryError}</span>
                   <Button
@@ -2337,7 +2458,9 @@ export function ProjectHubBoardTab({
                   </div>
                 )
               ) : (
-                filteredPosts.map((post) => renderPostCard(post))
+                <div className="divide-y divide-border/70">
+                  {filteredPosts.map((post) => renderPostCard(post))}
+                </div>
               )}
 
               {loadOlderPostsError !== null ? (

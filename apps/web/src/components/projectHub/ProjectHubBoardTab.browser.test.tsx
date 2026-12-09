@@ -403,30 +403,23 @@ it("renders compact Markdown, navigates clicked thread links, wraps long headers
     screen.container.querySelector<HTMLElement>('[data-board-post-id="post-md-1"]'),
   ).toBeNull();
 
-  // Task description renders Markdown HTML instead of raw syntax.
+  // Task description renders Markdown HTML instead of raw syntax on the row, and full resultSummary renders in Task Detail.
   const taskStrongs = [...taskCard!.querySelectorAll("strong")].map((el) => el.textContent);
   expect(taskStrongs).toContain("bold summary");
-  expect(taskStrongs).toContain("formatted result");
 
   const taskInlineCodes = [...taskCard!.querySelectorAll(":not(pre) > code")].map(
     (el) => el.textContent,
   );
   expect(taskInlineCodes).toContain("ChatMarkdown");
-  expect(taskInlineCodes).toContain("ProjectHubBoardTab");
 
   expect(taskCard!.querySelectorAll("ul li").length).toBeGreaterThanOrEqual(2);
   expect(taskCard!.textContent).not.toContain("**bold summary**");
-  expect(taskCard!.textContent).not.toContain("**formatted result**");
   expect(taskCard!.textContent).not.toContain("t3-thread://");
 
   const taskDocsLink = taskCard!.querySelector<HTMLAnchorElement>(
     'a[href="https://example.com/docs"]',
   );
   expect(taskDocsLink?.textContent).toContain("Docs");
-  const taskSpecLink = taskCard!.querySelector<HTMLAnchorElement>(
-    'a[href="https://example.com/spec"]',
-  );
-  expect(taskSpecLink?.textContent).toContain("Spec");
   const taskThreadLink = taskCard!.querySelector<HTMLAnchorElement>(
     `a[href="/${ENV_ID}/${THREAD_ID}"]`,
   );
@@ -449,7 +442,7 @@ it("renders compact Markdown, navigates clicked thread links, wraps long headers
   expect(Number.parseFloat(paragraphStyle.marginTop)).toBe(0);
   expect(Number.parseFloat(paragraphStyle.marginBottom)).toBeLessThanOrEqual(6.5);
 
-  // Cards do not apply card-wide overflow-hidden; long unbroken headers wrap cleanly without clipping.
+  // Rows do not apply row-wide overflow-hidden; long unbroken headers wrap cleanly without clipping.
   expect(getComputedStyle(taskCard!).overflowX).toBe("visible");
 
   const taskTitleEl = [...taskCard!.querySelectorAll<HTMLElement>("span")].find((el) =>
@@ -463,6 +456,24 @@ it("renders compact Markdown, navigates clicked thread links, wraps long headers
     Number.parseFloat(getComputedStyle(taskTitleEl!).lineHeight) * 1.5,
   );
   expect(taskCard!.scrollWidth).toBeLessThanOrEqual(taskCard!.clientWidth);
+
+  // Opening Task Detail renders full resultSummary Markdown and links.
+  await userEvent.click(screen.getByRole("button", { name: /RenderMarkdownInBoard_/ }));
+  const taskDetail = screen.container.querySelector<HTMLElement>(
+    '[data-board-task-detail="task-md-1"]',
+  );
+  expect(taskDetail).not.toBeNull();
+  expect([...taskDetail!.querySelectorAll("strong")].map((el) => el.textContent)).toContain(
+    "formatted result",
+  );
+  expect(
+    [...taskDetail!.querySelectorAll(":not(pre) > code")].map((el) => el.textContent),
+  ).toContain("ProjectHubBoardTab");
+  expect(taskDetail!.textContent).not.toContain("**formatted result**");
+  const taskSpecLink = taskDetail!.querySelector<HTMLAnchorElement>(
+    'a[href="https://example.com/spec"]',
+  );
+  expect(taskSpecLink?.textContent).toContain("Spec");
 
   // Switch to the dedicated Posts view and verify compact Markdown, wrapping, and horizontal scrolling.
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
@@ -719,10 +730,11 @@ it("filters tasks and posts live across sub-tabs, supports / and Escape shortcut
   expect(screen.container.querySelector('[data-board-post-id="post-23"]')).not.toBeNull();
   expect(screen.container.querySelector('[data-board-post-id="post-24"]')).not.toBeNull();
 
-  // Back to Tasks: clicking a label badge on a card adds an active label pill and updates status counts.
+  // Back to Tasks: picking a label from the Labels popover adds an active label pill and updates status counts.
   await userEvent.click(screen.getByRole("button", { name: /^Tasks\b/ }));
-  const webLabelPill = screen.getByRole("button", { name: "area=web" }).first();
-  await userEvent.click(webLabelPill);
+  await userEvent.click(screen.getByRole("button", { name: "Filter by labels" }));
+  await userEvent.click(page.getByRole("checkbox", { name: /area=web/ }));
+  await userEvent.keyboard("{Escape}");
   expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
   expect(screen.container.querySelector('[data-board-task-id="task-24"]')).toBeNull();
   expect(screen.container.querySelector("[data-board-active-labels]")).not.toBeNull();
@@ -1102,17 +1114,26 @@ it("shows a delivered branch as In review with review round, short headSha, land
   boardPermissions.allowed = true;
   await expect.element(screen.getByText("In review", { exact: true }).first()).toBeVisible();
   await expect.element(screen.getByText("Round 2/4", { exact: true }).first()).toBeVisible();
-  await expect.element(screen.getByText("abc1234", { exact: true }).first()).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
-  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
-  expect(screen.container.textContent).not.toContain("Unassign");
+  // Commit SHA lives inside Task Detail rather than cluttering the list row.
+  const taskRow = screen.container.querySelector('[data-board-task-id="task-24"]');
+  expect(taskRow?.textContent).not.toContain("abc1234");
+  expect(taskRow?.textContent).not.toContain("Unassign");
 
-  // Opening task detail also shows the review round and short headSha.
+  // Overflow menu exposes Reopen and Cancel (and omits Unassign for in-review tasks).
+  await userEvent.click(screen.getByRole("button", { name: "More actions for task #24" }));
+  await expect.element(page.getByRole("menuitem", { name: "Reopen" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Cancel" })).toBeVisible();
+  expect(page.getByRole("menuitem", { name: "Unassign" }).query()).toBeNull();
+  await userEvent.keyboard("{Escape}");
+
+  // Opening task detail shows the review round, short headSha, and full action buttons.
   await userEvent.click(screen.getByRole("button", { name: /OAuth PKCE Refresh/ }));
   const detail = screen.container.querySelector('[data-board-task-detail="task-24"]');
   expect(detail).not.toBeNull();
   expect(detail?.textContent).toContain("Round 2");
   expect(detail?.textContent).toContain("abc1234");
+  await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
 
   await userEvent.click(screen.getByRole("button", { name: "Mark Landed" }).first());
   await vi.waitFor(() =>
@@ -1200,7 +1221,7 @@ it("opens task detail with both taskId-linked and task:#seq-mentioned posts and 
   // Task #23 should show count of 2 related posts (post-23 via taskId + post-mention-23 via task:#23).
   const task23Card = screen.container.querySelector<HTMLElement>('[data-board-task-id="task-23"]');
   expect(task23Card).not.toBeNull();
-  expect(task23Card!.textContent).toContain("Details (2)");
+  expect(task23Card!.textContent).toContain("2 posts");
 
   // Opening Task #23 shows its detail pane and both related posts (and excludes post-24).
   await userEvent.click(screen.getByRole("button", { name: /Board Search & Filter Bar/ }));
@@ -1439,7 +1460,9 @@ it("loads aged-out mention-only related posts, keeps Posts filters & counts isol
   // Select task-only filters (status + picked label), then switch to Posts:
   // Posts must NOT show "Clear filters", "Showing X of X posts", or task label pills.
   await userEvent.click(screen.getByRole("button", { name: /^Claimed \(/ }));
-  await userEvent.click(screen.getByRole("button", { name: "area=web" }).first());
+  await userEvent.click(screen.getByRole("button", { name: "Filter by labels" }));
+  await userEvent.click(page.getByRole("checkbox", { name: /area=web/ }));
+  await userEvent.keyboard("{Escape}");
   expect(screen.container.querySelector("[data-board-active-labels]")).not.toBeNull();
 
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
@@ -1558,7 +1581,7 @@ it("stacks the task detail pane under the tasks when the Workspace pane cannot f
     );
 
     // Open Task Detail to activate the resizable split pane.
-    await userEvent.click(screen.getByRole("button", { name: /Details/ }));
+    await userEvent.click(screen.getByRole("button", { name: /RenderMarkdownInBoard_/ }));
     const handle = screen.getByRole("separator", { name: "Resize task details" });
     // Splitting needs 280px of tasks, 300px of detail, and 48px for the divider to travel.
     for (const { width, split } of [
@@ -1700,7 +1723,7 @@ it("shows partial count indicators and paginates older posts in task detail, cha
   );
 
   // 1. Task detail shows partial indicator "Showing 1 of 2", fetches with bounded limit 50 on upgraded servers, and loads page 2 on "Load older".
-  await userEvent.click(screen.getByRole("button", { name: /Details/ }));
+  await userEvent.click(screen.getByRole("button", { name: /RenderMarkdownInBoard_/ }));
   await vi.waitFor(() => {
     expect(screen.container.textContent).toContain("Showing 1 of 2");
   });
@@ -2099,11 +2122,16 @@ it("uses Unassign, hides healthy leases, and omits raw authorKind and standard p
 
   const healthyCard = screen.container.querySelector('[data-board-task-id="task-healthy-lease"]');
   const expiringCard = screen.container.querySelector('[data-board-task-id="task-expiring-lease"]');
-  expect(healthyCard?.textContent).toContain("Unassign");
   expect(healthyCard?.textContent).not.toContain("Release Lease");
   expect(healthyCard?.textContent).not.toContain("lease");
   expect(healthyCard?.textContent).not.toContain("Expiring");
   expect(expiringCard?.textContent).toContain("Expiring");
+
+  // Unassign action is cleanly accessible from the row's overflow menu (and not labeled "Release Lease").
+  await userEvent.click(screen.getByRole("button", { name: "More actions for task #41" }));
+  await expect.element(page.getByRole("menuitem", { name: "Unassign" })).toBeVisible();
+  expect(page.getByRole("menuitem", { name: "Release Lease" }).query()).toBeNull();
+  await userEvent.keyboard("{Escape}");
 
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
   const noteCard = screen.container.querySelector('[data-board-post-id="post-note-1"]');

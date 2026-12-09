@@ -23548,12 +23548,6 @@
   "46820bacdde55d6a": "Dream-Konsolidierung fehlgeschlagen",
   "865bec3b2ce7ac23": "Dream-Lauf zurückgesetzt",
   "a504c425f8efccb2": "Dream-Lauf konnte nicht zurückgesetzt werden",
-  "b6bd6c6a8af0f95e": "Enter a timer title",
-  "0072b743aee7b111": "Timer scheduled",
-  "9dc58478b2379d89": "Failed to schedule timer",
-  "b456c25d6eed0282": "Timer canceled",
-  "cc47fa9d599cddfe": "Timer fortgesetzt",
-  "124c838b8b9dda47": "Timer konnte nicht fortgesetzt werden",
   "dc43882444a31f59": "Koordinator-Schutzschalter",
   "18cc25cba21b294e": "Stündliche Weck-Nutzung",
   "23ed15d5a80992b1": "Max. Aufrufe pro Stunde",
@@ -23617,13 +23611,6 @@
       }
     ]
   ],
-  "eec4ea934cd52a1a": "HH:MM (z. B. 09:00)",
-  "27bd0ec116f2a4d9": "Delay (minutes)",
-  "4a2af93c64861169": "Every (minutes)",
-  "08f78663b471fdb0": "Timer title (e.g. Check CI status)",
-  "a205dd5538d9ede1": "Optional cancel-on-event key",
-  "8868307d661e9e41": ["Cancel timer ", ["title"]],
-  "c521c306cdcb57ca": ["Timer ", ["title"], " fortsetzen"],
   "1cac1faef54406b3": "Ereignis-Posteingang",
   "2f92de4ab667feb6": [
     "Paused by tight-loop guard (",
@@ -23813,22 +23800,9 @@
     },
     " paused"
   ],
-  "147625522dd82266": "One-shot Follow-up",
-  "b414bfb5ac3b8bf3": "Interval Timer",
-  "98fd8afa6a35c4f2": "Daily Fixed Time",
-  "87eb6a8014aada39": "Scheduling...",
-  "3ca7107e3cc64515": "Schedule Timer",
   "6e1cf7870eb5af9c": "Pausiert",
   "6b3da3099e86889f": "Ausgelöst",
   "671ef13d4a629883": "Abgebrochen",
-  "3aec0ccdb11adc2c": [
-    "Next:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "ee39fe398bdd5c08": [
     "cancel on: ",
     {
@@ -24072,7 +24046,6 @@
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
   "82bd08e4617a184a": "Task dependencies",
-  "0bc7c697468b867f": ["Details (", ["count"], ")"],
   "16dee85c7df57c7c": "Details",
   "4bfe36f21e51baa3": "Aufgabendetails",
   "e9127368cbc412f6": "Größe der Aufgabendetails ändern",
@@ -24328,13 +24301,7 @@
   "b7d7c82679440177": "Modell für Code-Review-Worker aktualisiert",
   "b1793074bd491e53": "Worker-Modellpräferenzen konnten nicht aktualisiert werden",
   "96e76f7adb434199": "Coordinator wake queued",
-  "30c2b43968ca1b16": "The coordinator will process pending context shortly.",
   "ffe21442a8f30f94": "Failed to wake coordinator",
-  "35595a427cf32129": "Ready Tasks",
-  "f6b7d001d357e24f": "Claimed Tasks",
-  "2bc1e524b7c1b364": "Blocked Tasks",
-  "4dfeeca17b51f61e": "Pending Inbox",
-  "e4439938334d1ff8": "Memory Files",
   "c6b6c27a1255b57e": "Zusammenfassung",
   "95f3e66657555b42": "Zusammenfassung schließen",
   "330d857c13a2ce98": "Project metrics",
@@ -24351,11 +24318,6 @@
   "bab6afe7e59c5936": "Standard übernehmen",
   "5002debfed77714b": "Postausgangsbenachrichtigungen filtern",
   "0ece926c116f9a95": ["Zurückgestellt bis ", ["when"]],
-  "81ce2129ea8773ee": "Timer type",
-  "21beda4e14f1c956": "Time of day",
-  "ec1508b1432eb2fc": "Läuft täglich in der lokalen Zeitzone des Servers",
-  "8c924aa24cf5708e": ["Läuft täglich in ", ["timezone"]],
-  "b65df5400d9c749d": "Prompt hint for the coordinator when this fires...",
   "cc88ff2e57d6b048": ["von ", ["source"]],
   "7a6e56002545748d": "Zusammenfassung",
   "aaae8766bc314852": "Ruhezeiten für diese Sitzung pausiert",
@@ -24438,11 +24400,6 @@
     " ",
     "more merged"
   ],
-  "e3733a035784913d": "Project Goal & Coordinator",
-  "309abaf09909afd6": "Shared objective guiding the always-on coordinator and worker threads.",
-  "6d866b14deca0151": "Waking...",
-  "22d9004ce8efcf21": "Wake Coordinator",
-  "cab4e945766544f9": "Open Coordinator Thread",
   "7981f22c62b23205": "Save Goal",
   "f5599ce6a21cf157": "Projektübergreifende Nachrichten zulassen",
   "808bb8e79e3049b3": "Ermöglicht Koordinatoren anderer Projekte, Updates zu posten und den Koordinator dieses Projekts aufzuwecken.",
@@ -24469,20 +24426,6 @@
   "763c85c3cc07836e": "Primäres Modell",
   "55c64b60668429ec": "Wird für Koordinator-Sitzungen und künftige Rotationen verwendet.",
   "8135c4d199bd5cd2": "Übernimmt das Standardmodell für dieses Projekt.",
-  "a58c017143a743c7": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -24512,7 +24455,6 @@
   ],
   "41916f1fcc9dcf7d": "Worker-Modellpräferenzen",
   "1158c438d5a8dad6": "Wählen Sie bevorzugte Modelle und Reasoning-Levels für delegierte Implementierungs- und Code-Review-Worker. Leer lassen, um das Standardmodell zu übernehmen.",
-  "832be8f88d6f744f": "Outbox Notifications",
   "5bac10229f05a4ec": [
     {
       "i": 1,
@@ -24542,10 +24484,6 @@
   "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",
   "53d2264445816208": "Vollständigen Bericht lesen",
-  "bf87addebff6f258": "Active Timers & Follow-ups",
-  "51481d423cffd797": "Add Timer",
-  "6d2fd55e63170b16": "No timers configured. Add a follow-up or recurring interval check.",
-  "85e5789e4c840287": "Recent Event Inbox",
   "a135af0f1efda8de": "Projektübergreifend",
   "57bcf59cf0f172a3": "Project Hub ausschalten",
   "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst.",
@@ -25729,5 +25667,80 @@
   "98a4066a458a4779": "Verbinde deinen Slack-Workspace mit einem Klick. Dein Slack-Konto wird automatisch autorisiert.",
   "2a92499f9ffe69ff": "Wenn du dich hier verbindest, wird deine Socket-Mode-Konfiguration ersetzt, sobald die Slack-Autorisierung abgeschlossen ist.",
   "ce97b87713de3e88": "Warnung zum Shell-Zugriff",
-  "ba73f671c99b399f": "Autorisierte Nutzer können Shell-Befehle auf diesem Rechner ausführen. Füge nur Personen hinzu, denen du Zugriff auf diesen Host anvertraust."
+  "ba73f671c99b399f": "Autorisierte Nutzer können Shell-Befehle auf diesem Rechner ausführen. Füge nur Personen hinzu, denen du Zugriff auf diesen Host anvertraust.",
+  "879c7dad93885c26": ["Weitere Aktionen für Aufgabe #", ["seq"]],
+  "a3ea8235928ff618": "Details schließen",
+  "325329f836e115ba": [
+    "Zuweisung aktiv bis",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2ece85d031204bec": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " aktiver Timer"],
+        "other": [["count"], " aktive Timer"]
+      }
+    ]
+  ],
+  "bc79b5ced5f71494": "Postausgang-Benachrichtigungen",
+  "348972e2b364eca0": "Projektziel",
+  "61fad6ea97b8b8ca": "Worker-Modellpräferenzen",
+  "0906a07e010db1f4": [["count"], " ausstehend im Posteingang"],
+  "dce80efb754257c1": [
+    "Läuft derzeit auf dem Fallback-Modell ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " statt ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "dd84fda29fd599d2": "blockiert",
+  "8227a9141cd1fafa": "ungelesen",
+  "170a848b89be2485": "in Prüfung",
+  "be5b9f5b3b2d943e": "in Arbeit",
+  "c558889665db9534": "bereit",
+  "2e13898d6da1c22f": "Speicher",
+  "3de992009e1b03db": "Artefakte",
+  "c575c6bd0b32e5cc": "ausstehender Posteingang",
+  "37f3ed08493bb8a2": "Hub-Einstellungen",
+  "10d803caf7a59871": "Erfordert Aufmerksamkeit",
+  "53b819d2fa81dd3e": "Projektziel",
+  "be2c29bdb6b198a0": [
+    "Hinweise: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "95de7a81c455921f": [
+    "Koordinator: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7c35929553592075": "Hub-Einstellungen",
+  "062a596cfb61f53e": "Benachrichtigungsfrequenz, Modellüberschreibungen und Lebenszyklus des Projekt-Hubs.",
+  "7c05bfe59c70f2da": [
+    "Für diese Sitzung pausiert bis",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    "."
+  ],
+  "c082cbc934614b37": "Geplante Automatisierungen & Ereignis-Posteingang",
+  "f39954487b397d1f": "Automatisierung öffnen"
 }

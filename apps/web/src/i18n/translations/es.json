@@ -23480,12 +23480,6 @@
   "46820bacdde55d6a": "La consolidación Dream falló",
   "865bec3b2ce7ac23": "Ejecución Dream revertida",
   "a504c425f8efccb2": "No se pudo revertir la ejecución Dream",
-  "b6bd6c6a8af0f95e": "Enter a timer title",
-  "0072b743aee7b111": "Timer scheduled",
-  "9dc58478b2379d89": "Failed to schedule timer",
-  "b456c25d6eed0282": "Timer canceled",
-  "cc47fa9d599cddfe": "Temporizador reanudado",
-  "124c838b8b9dda47": "No se pudo reanudar el temporizador",
   "dc43882444a31f59": "Disyuntor del Coordinador",
   "18cc25cba21b294e": "Uso de activaciones por hora",
   "23ed15d5a80992b1": "Máx. activaciones por hora",
@@ -23549,13 +23543,6 @@
       }
     ]
   ],
-  "eec4ea934cd52a1a": "HH:MM (p. ej., 09:00)",
-  "27bd0ec116f2a4d9": "Delay (minutes)",
-  "4a2af93c64861169": "Every (minutes)",
-  "08f78663b471fdb0": "Timer title (e.g. Check CI status)",
-  "a205dd5538d9ede1": "Optional cancel-on-event key",
-  "8868307d661e9e41": ["Cancel timer ", ["title"]],
-  "c521c306cdcb57ca": ["Reanudar temporizador ", ["title"]],
   "1cac1faef54406b3": "Inspector de bandeja de eventos",
   "2f92de4ab667feb6": [
     "Paused by tight-loop guard (",
@@ -23745,22 +23732,9 @@
     },
     " paused"
   ],
-  "147625522dd82266": "One-shot Follow-up",
-  "b414bfb5ac3b8bf3": "Interval Timer",
-  "98fd8afa6a35c4f2": "Daily Fixed Time",
-  "87eb6a8014aada39": "Scheduling...",
-  "3ca7107e3cc64515": "Schedule Timer",
   "6e1cf7870eb5af9c": "Pausado",
   "6b3da3099e86889f": "Ejecutado",
   "671ef13d4a629883": "Cancelado",
-  "3aec0ccdb11adc2c": [
-    "Next:",
-    " ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "ee39fe398bdd5c08": [
     "cancel on: ",
     {
@@ -24004,7 +23978,6 @@
   "2d1022624abb85e0": "Labels (comma-separated, e.g. frontend, auth)",
   "7070e84e38bcd4e6": "Task labels",
   "82bd08e4617a184a": "Task dependencies",
-  "0bc7c697468b867f": ["Detalles (", ["count"], ")"],
   "16dee85c7df57c7c": "Detalles",
   "4bfe36f21e51baa3": "Detalles de la tarea",
   "e9127368cbc412f6": "Redimensionar detalles de la tarea",
@@ -24260,13 +24233,7 @@
   "b7d7c82679440177": "Modelo de worker de revisión de código actualizado",
   "b1793074bd491e53": "No se pudieron actualizar las preferencias de modelos de workers",
   "96e76f7adb434199": "Coordinator wake queued",
-  "30c2b43968ca1b16": "The coordinator will process pending context shortly.",
   "ffe21442a8f30f94": "Failed to wake coordinator",
-  "35595a427cf32129": "Ready Tasks",
-  "f6b7d001d357e24f": "Claimed Tasks",
-  "2bc1e524b7c1b364": "Blocked Tasks",
-  "4dfeeca17b51f61e": "Pending Inbox",
-  "e4439938334d1ff8": "Memory Files",
   "c6b6c27a1255b57e": "Resumen de novedades",
   "95f3e66657555b42": "Descartar resumen de novedades",
   "330d857c13a2ce98": "Project metrics",
@@ -24283,11 +24250,6 @@
   "bab6afe7e59c5936": "Heredar predeterminado",
   "5002debfed77714b": "Filtrar notificaciones de salida",
   "0ece926c116f9a95": ["Pospuesto hasta ", ["when"]],
-  "81ce2129ea8773ee": "Timer type",
-  "21beda4e14f1c956": "Time of day",
-  "ec1508b1432eb2fc": "Se ejecuta a diario en la zona horaria local del servidor",
-  "8c924aa24cf5708e": ["Se ejecuta a diario en ", ["timezone"]],
-  "b65df5400d9c749d": "Prompt hint for the coordinator when this fires...",
   "cc88ff2e57d6b048": ["de ", ["source"]],
   "7a6e56002545748d": "Resumen de novedades",
   "aaae8766bc314852": "Horas de silencio en pausa para esta sesión",
@@ -24370,11 +24332,6 @@
     " ",
     "more merged"
   ],
-  "e3733a035784913d": "Project Goal & Coordinator",
-  "309abaf09909afd6": "Shared objective guiding the always-on coordinator and worker threads.",
-  "6d866b14deca0151": "Waking...",
-  "22d9004ce8efcf21": "Wake Coordinator",
-  "cab4e945766544f9": "Open Coordinator Thread",
   "7981f22c62b23205": "Save Goal",
   "f5599ce6a21cf157": "Permitir mensajes entre proyectos",
   "808bb8e79e3049b3": "Permite que los coordinadores de otros proyectos publiquen actualizaciones y despierten al coordinador de este proyecto.",
@@ -24401,20 +24358,6 @@
   "763c85c3cc07836e": "Modelo principal",
   "55c64b60668429ec": "Se usa para las sesiones del coordinador y futuras rotaciones.",
   "8135c4d199bd5cd2": "Hereda el modelo predeterminado de este proyecto.",
-  "a58c017143a743c7": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " ",
-    "instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -24444,7 +24387,6 @@
   ],
   "41916f1fcc9dcf7d": "Preferencias de modelos de workers",
   "1158c438d5a8dad6": "Elige los modelos y niveles de razonamiento preferidos para los workers delegados de implementación y revisión de código. Déjalo sin configurar para heredar el modelo predeterminado.",
-  "832be8f88d6f744f": "Outbox Notifications",
   "5bac10229f05a4ec": [
     {
       "i": 1,
@@ -24474,10 +24416,6 @@
   "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",
   "53d2264445816208": "Leer resumen completo",
-  "bf87addebff6f258": "Active Timers & Follow-ups",
-  "51481d423cffd797": "Add Timer",
-  "6d2fd55e63170b16": "No timers configured. Add a follow-up or recurring interval check.",
-  "85e5789e4c840287": "Recent Event Inbox",
   "a135af0f1efda8de": "Entre proyectos",
   "57bcf59cf0f172a3": "Desactivar Project Hub",
   "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento.",
@@ -25655,5 +25593,81 @@
   "98a4066a458a4779": "Conecta tu espacio de trabajo de Slack en un clic. Tu cuenta de Slack se autoriza automáticamente.",
   "2a92499f9ffe69ff": "Conectar aquí reemplazará tu configuración de Socket Mode una vez que se complete la autorización de Slack.",
   "ce97b87713de3e88": "Advertencia de acceso a la shell",
-  "ba73f671c99b399f": "Los usuarios autorizados pueden ejecutar comandos de shell en esta máquina. Añade solo a personas en las que confíes con acceso a este host."
+  "ba73f671c99b399f": "Los usuarios autorizados pueden ejecutar comandos de shell en esta máquina. Añade solo a personas en las que confíes con acceso a este host.",
+  "879c7dad93885c26": ["Más acciones para la tarea #", ["seq"]],
+  "a3ea8235928ff618": "Cerrar detalles",
+  "325329f836e115ba": [
+    "Asignación activa hasta",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "2ece85d031204bec": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " temporizador activo"],
+        "other": [["count"], " temporizadores activos"]
+      }
+    ]
+  ],
+  "bc79b5ced5f71494": "Notificaciones de bandeja de salida",
+  "348972e2b364eca0": "Objetivo del proyecto",
+  "61fad6ea97b8b8ca": "Preferencias de modelo de workers",
+  "0906a07e010db1f4": [["count"], " en bandeja pendiente"],
+  "dce80efb754257c1": [
+    "Ejecutándose actualmente en el modelo de respaldo ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " en lugar de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "dd84fda29fd599d2": "bloqueadas",
+  "8227a9141cd1fafa": "sin leer",
+  "170a848b89be2485": "en revisión",
+  "be5b9f5b3b2d943e": "en curso",
+  "c558889665db9534": "listas",
+  "2e13898d6da1c22f": "memoria",
+  "3de992009e1b03db": "artefactos",
+  "c575c6bd0b32e5cc": "bandeja pendiente",
+  "37f3ed08493bb8a2": "Ajustes del Hub",
+  "10d803caf7a59871": "Requiere tu atención",
+  "53b819d2fa81dd3e": "Objetivo del proyecto",
+  "be2c29bdb6b198a0": [
+    "Alertas: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "95de7a81c455921f": [
+    "Coordinador: ",
+    {
+      "i": 1,
+      "v": "v"
+    }
+  ],
+  "7c35929553592075": "Ajustes del Hub",
+  "062a596cfb61f53e": "Cadencia de notificaciones, anulaciones de modelo y ciclo de vida del Hub.",
+  "7c05bfe59c70f2da": [
+    "Pausado hasta",
+    " ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "en esta sesión."
+  ],
+  "c082cbc934614b37": "Automatizaciones programadas y bandeja de eventos",
+  "f39954487b397d1f": "Abrir Automatización"
 }
