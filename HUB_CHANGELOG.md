@@ -12,7 +12,7 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
-## v0.1.15-nightly.20261209.32 — 2026-12-09
+## v0.1.15-nightly.20261209.33 — 2026-12-09
 
 Synced with upstream T3 Code v0.1.15+ (1,783 upstream commits) and a comprehensive Desktop & Mobile Project Hub UI declutter — calmer hierarchy, plain-language copy, flattened cards, and ~195px reclaimed on iPhone Board.
 

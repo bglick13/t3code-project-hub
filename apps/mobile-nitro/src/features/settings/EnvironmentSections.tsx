@@ -27,6 +27,7 @@ import {
   type EnvironmentId,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { cliReleaseRepositoryOf } from "@t3tools/shared/cliRelease";
 import * as Option from "effect/Option";
 import { msg } from "gt-i18n";
 import { useRef, useState } from "react";
@@ -222,6 +223,7 @@ export function ServerUpdateSection(props: {
   const [check, setCheck] = useState<{
     readonly fromVersion: string;
     readonly targetVersion: string | null;
+    readonly releaseRepository: string;
   } | null>(null);
   const [busy, setBusy] = useState<"check" | "update" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -247,6 +249,7 @@ export function ServerUpdateSection(props: {
     setError(null);
     setNotice(null);
     let fromVersion = version;
+    let releaseRepository = config?.environment.releaseRepository;
     if (props.outdated || fromVersion === null) {
       const described = await runAtomCommand(
         appAtomRegistry,
@@ -259,14 +262,30 @@ export function ServerUpdateSection(props: {
         return;
       }
       fromVersion = described.value.serverVersion;
+      releaseRepository = described.value.releaseRepository;
     }
-    const result = await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, fromVersion);
+    const resolvedRepository = cliReleaseRepositoryOf(releaseRepository);
+    const result = await runAtomCommand(appAtomRegistry, checkEnvironmentUpdate, {
+      serverVersion: fromVersion,
+      releaseRepository: resolvedRepository,
+    });
     setBusy(null);
-    if (result._tag === "Success") setCheck({ fromVersion, targetVersion: result.value });
-    else setError(failureText(result, mNow));
+    if (result._tag === "Success") {
+      setCheck({
+        fromVersion,
+        targetVersion: result.value,
+        releaseRepository: resolvedRepository,
+      });
+    } else {
+      setError(failureText(result, mNow));
+    }
   };
 
-  const runUpdate = async (targetVersion: string, fromVersion: string) => {
+  const runUpdate = async (
+    targetVersion: string,
+    fromVersion: string,
+    releaseRepository: string,
+  ) => {
     if (busy !== null || running) return;
     setBusy("update");
     setError(null);
@@ -275,10 +294,12 @@ export function ServerUpdateSection(props: {
           environmentId: props.environmentId,
           input: { targetVersion },
           fromVersion,
+          releaseRepository,
         })
       : await runAtomCommand(appAtomRegistry, serverEnvironment.updateServer, {
           environmentId: props.environmentId,
           input: { targetVersion },
+          releaseRepository,
         });
     setBusy(null);
     if (result._tag === "Success") setNotice(mNow(msg`Updated to ${{ version: targetVersion }}.`));
@@ -350,7 +371,9 @@ export function ServerUpdateSection(props: {
             msg("Tap again to update and restart. Running threads may be interrupted."),
           )}
           disabled={busy !== null || running}
-          onConfirm={() => void runUpdate(release.targetVersion!, release.fromVersion)}
+          onConfirm={() =>
+            void runUpdate(release.targetVersion!, release.fromVersion, release.releaseRepository)
+          }
         />
       ) : null}
     </GroupedSection>
