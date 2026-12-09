@@ -1,20 +1,27 @@
-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
   bucketProjectHubThreads,
   type ProjectHubThreadBucket,
 } from "@t3tools/client-runtime/project-hub-threads";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
-import type {
-  EnvironmentId,
-  ProjectArtifactMeta,
-  ProjectBoardTask,
-  ProjectHubSnapshot,
-  ProjectId,
-  ThreadId,
+import {
+  isAtomCommandInterrupted,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import {
+  AuthOrchestrationOperateScope,
+  type EnvironmentId,
+  type ProjectArtifactMeta,
+  type ProjectBoardTask,
+  type ProjectHubSnapshot,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  CheckIcon,
   ChevronDownIcon,
   ChevronRightIcon,
   ClockIcon,
@@ -26,17 +33,22 @@ import {
   LayoutIcon,
   PinIcon,
   SearchIcon,
+  Undo2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { cn } from "~/lib/utils";
-import { useThreadShellsForProjectRefs } from "../../state/entities";
+import { useThreadActions } from "../../hooks/useThreadActions";
+import { useServerConfigs, useThreadShellsForProjectRefs } from "../../state/entities";
+import { useEnvironmentScopeDenied } from "../../state/session";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
+import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { Spinner } from "../ui/spinner";
+import { stackedThreadToast, toastManager } from "../ui/toast";
 import { artifactKindLabel, formatHubTimestamp, formatTimerSchedule } from "./projectHubUtils";
 
 function artifactKindIcon(kind: ProjectArtifactMeta["kind"]) {
@@ -60,7 +72,11 @@ function ThreadRow({
   bucket,
   claimedTasks,
   artifacts,
+  canSettleOrUnsettle,
+  isSettlementBusy,
   onSelectThread,
+  onSettleThread,
+  onUnsettleThread,
   onOpenArtifact,
 }: {
   readonly environmentId: EnvironmentId;
@@ -68,11 +84,18 @@ function ThreadRow({
   readonly bucket: ProjectHubThreadBucket;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
   readonly artifacts: ReadonlyArray<ProjectArtifactMeta>;
+  readonly canSettleOrUnsettle: boolean;
+  readonly isSettlementBusy: boolean;
   readonly onSelectThread: (threadId: ThreadId) => void;
+  readonly onSettleThread: (threadId: ThreadId) => void;
+  readonly onUnsettleThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const showSettle = canSettleOrUnsettle && bucket !== "settled" && bucket !== "working";
+  const showUnsettle = canSettleOrUnsettle && bucket === "settled";
+  const showLabeledAction = bucket === "idle" || bucket === "settled";
 
   const statusDotClass =
     bucket === "waiting"
@@ -86,7 +109,10 @@ function ThreadRow({
             : "bg-primary/60";
 
   return (
-    <div className="group flex flex-col gap-1.5 rounded-lg border border-transparent px-2.5 py-2 transition-colors hover:border-border/70 hover:bg-card">
+    <div
+      data-hub-thread-row={thread.id}
+      className="group flex flex-col gap-1.5 rounded-lg border border-transparent px-2.5 py-2 transition-colors hover:border-border/70 hover:bg-card"
+    >
       <div className="flex items-start justify-between gap-2">
         <button
           type="button"
@@ -123,6 +149,56 @@ function ThreadRow({
           <span className="text-xs tabular-nums text-muted-foreground">
             {formatHubTimestamp(thread.updatedAt, resolveMessage)}
           </span>
+          {showSettle ? (
+            <div
+              className={cn(
+                "transition-opacity group-hover:opacity-100 group-focus-within:opacity-100",
+                showLabeledAction ? "opacity-75" : "opacity-0",
+              )}
+            >
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    size={showLabeledAction ? "micro" : "icon-xs"}
+                    variant="ghost-muted"
+                    disabled={isSettlementBusy}
+                    aria-label={gt`Settle ${{ title: thread.title }}`}
+                    onClick={() => onSettleThread(thread.id)}
+                  />
+                }
+                label={
+                  <>
+                    <T>Settle thread</T>
+                  </>
+                }
+              >
+                <CheckIcon className={showLabeledAction ? undefined : "size-3"} />
+                {showLabeledAction ? <T>Settle</T> : null}
+              </SharedTooltipTrigger>
+            </div>
+          ) : showUnsettle ? (
+            <div className="opacity-75 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+              <SharedTooltipTrigger
+                render={
+                  <Button
+                    size="micro"
+                    variant="ghost-muted"
+                    disabled={isSettlementBusy}
+                    aria-label={gt`Un-settle ${{ title: thread.title }}`}
+                    onClick={() => onUnsettleThread(thread.id)}
+                  />
+                }
+                label={
+                  <>
+                    <T>Un-settle thread</T>
+                  </>
+                }
+              >
+                <Undo2Icon />
+                <T>Un-settle</T>
+              </SharedTooltipTrigger>
+            </div>
+          ) : null}
           <Button
             size="icon-xs"
             variant="ghost"
@@ -262,12 +338,74 @@ export function ProjectHubThreadsTab({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const { settleThread, unsettleThread } = useThreadActions();
+  const serverConfigs = useServerConfigs();
+  const canTriageThread = !useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
+  const canSettleOrUnsettle = serverConfigs.has(environmentId) && canTriageThread;
   const [searchQuery, setSearchQuery] = useState("");
   const [artifactsOpen, setArtifactsOpen] = useState(true);
+  const [busyThreadIds, setBusyThreadIds] = useState<ReadonlySet<ThreadId>>(() => new Set());
+  const pendingThreadIdsRef = useRef<Set<ThreadId>>(new Set());
 
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const query = searchQuery.trim().toLowerCase();
+
+  const handleSettleThread = async (threadId: ThreadId) => {
+    if (!canSettleOrUnsettle || pendingThreadIdsRef.current.has(threadId)) return;
+    pendingThreadIdsRef.current.add(threadId);
+    setBusyThreadIds((prev) => {
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+    const result = await settleThread(scopeThreadRef(environmentId, threadId));
+    pendingThreadIdsRef.current.delete(threadId);
+    setBusyThreadIds((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to settle thread`,
+          description: thrownErrorMessage(error, resolveMessage) ?? gt`An error occurred.`,
+        }),
+      );
+    }
+  };
+
+  const handleUnsettleThread = async (threadId: ThreadId) => {
+    if (!canSettleOrUnsettle || pendingThreadIdsRef.current.has(threadId)) return;
+    pendingThreadIdsRef.current.add(threadId);
+    setBusyThreadIds((prev) => {
+      const next = new Set(prev);
+      next.add(threadId);
+      return next;
+    });
+    const result = await unsettleThread(scopeThreadRef(environmentId, threadId));
+    pendingThreadIdsRef.current.delete(threadId);
+    setBusyThreadIds((prev) => {
+      if (!prev.has(threadId)) return prev;
+      const next = new Set(prev);
+      next.delete(threadId);
+      return next;
+    });
+    if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+      const error = squashAtomCommandFailure(result);
+      toastManager.add(
+        stackedThreadToast({
+          type: "error",
+          title: gt`Failed to un-settle thread`,
+          description: thrownErrorMessage(error, resolveMessage) ?? gt`An error occurred.`,
+        }),
+      );
+    }
+  };
 
   const {
     waiting: waitingThreads,
@@ -405,7 +543,11 @@ export function ProjectHubThreadsTab({
                 bucket="waiting"
                 claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
                 artifacts={artifactsByThreadId.get(thread.id) ?? []}
+                canSettleOrUnsettle={canSettleOrUnsettle}
+                isSettlementBusy={busyThreadIds.has(thread.id)}
                 onSelectThread={onSelectThread}
+                onSettleThread={(threadId) => void handleSettleThread(threadId)}
+                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
                 onOpenArtifact={onOpenArtifact}
               />
             ))}
@@ -425,7 +567,11 @@ export function ProjectHubThreadsTab({
                 bucket="working"
                 claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
                 artifacts={artifactsByThreadId.get(thread.id) ?? []}
+                canSettleOrUnsettle={canSettleOrUnsettle}
+                isSettlementBusy={busyThreadIds.has(thread.id)}
                 onSelectThread={onSelectThread}
+                onSettleThread={(threadId) => void handleSettleThread(threadId)}
+                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
                 onOpenArtifact={onOpenArtifact}
               />
             ))}
@@ -445,7 +591,11 @@ export function ProjectHubThreadsTab({
                 bucket="idle"
                 claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
                 artifacts={artifactsByThreadId.get(thread.id) ?? []}
+                canSettleOrUnsettle={canSettleOrUnsettle}
+                isSettlementBusy={busyThreadIds.has(thread.id)}
                 onSelectThread={onSelectThread}
+                onSettleThread={(threadId) => void handleSettleThread(threadId)}
+                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
                 onOpenArtifact={onOpenArtifact}
               />
             ))}
@@ -466,7 +616,11 @@ export function ProjectHubThreadsTab({
                   bucket="reminder"
                   claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
                   artifacts={artifactsByThreadId.get(thread.id) ?? []}
+                  canSettleOrUnsettle={canSettleOrUnsettle}
+                  isSettlementBusy={busyThreadIds.has(thread.id)}
                   onSelectThread={onSelectThread}
+                  onSettleThread={(threadId) => void handleSettleThread(threadId)}
+                  onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
                   onOpenArtifact={onOpenArtifact}
                 />
               ))}
@@ -514,7 +668,11 @@ export function ProjectHubThreadsTab({
                 bucket="settled"
                 claimedTasks={claimedTasksByThreadId.get(thread.id) ?? []}
                 artifacts={artifactsByThreadId.get(thread.id) ?? []}
+                canSettleOrUnsettle={canSettleOrUnsettle}
+                isSettlementBusy={busyThreadIds.has(thread.id)}
                 onSelectThread={onSelectThread}
+                onSettleThread={(threadId) => void handleSettleThread(threadId)}
+                onUnsettleThread={(threadId) => void handleUnsettleThread(threadId)}
                 onOpenArtifact={onOpenArtifact}
               />
             ))}

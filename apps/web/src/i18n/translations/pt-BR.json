@@ -25695,5 +25695,7 @@
   "831f1d32bfeae805": ["Nome do colaborador para ", ["project"]],
   "c821d7fbfff789b9": "Não foi possível adicionar o colaborador do projeto",
   "0883b647f8e5e208": "Não foi possível remover o colaborador do projeto",
-  "e68673c3aa8441bf": "Atualize este ambiente para gerenciar colaboradores do projeto."
+  "e68673c3aa8441bf": "Atualize este ambiente para gerenciar colaboradores do projeto.",
+  "aad5a5d9845ece1b": ["Concluir ", ["title"]],
+  "a7795d3f8e482c38": ["Reabrir ", ["title"]]
 }
