@@ -2793,6 +2793,8 @@ export const ProjectHubSlackUpdateUsersInput = Schema.Union([
     action: Schema.Literals(["add", "remove"]),
     userId: TrimmedNonEmptyString,
     displayName: Schema.optional(Schema.String),
+    projectId: Schema.optionalKey(Schema.Never),
+    role: Schema.optionalKey(Schema.Never),
   }),
   Schema.Struct({
     action: Schema.Literals(["add_hub_collaborator", "remove_hub_collaborator"]),

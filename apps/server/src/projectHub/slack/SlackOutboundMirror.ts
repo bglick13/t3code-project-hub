@@ -682,12 +682,12 @@ const make = Effect.gen(function* () {
           AND e.status IN ('processing', 'completed')
           AND NOT (
             (
-              json_extract(e.payload_json, '$.slack.senderScope') IS NULL
-              AND json_extract(e.payload_json, '$.slack.senderRole') IS NULL
+              json_type(e.payload_json, '$.slack.senderScope') IS NULL
+              AND json_type(e.payload_json, '$.slack.senderRole') IS NULL
             )
             OR (
-              json_extract(e.payload_json, '$.slack.senderScope') = 'environment_admin'
-              AND json_extract(e.payload_json, '$.slack.senderRole') = 'admin'
+              json_extract(e.payload_json, '$.slack.senderScope') IS 'environment_admin'
+              AND json_extract(e.payload_json, '$.slack.senderRole') IS 'admin'
             )
           )
         LIMIT 1

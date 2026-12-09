@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   ProjectHubSlackHubConfig,
+  ProjectHubSlackUpdateUsersInput,
   ProjectId,
   RunId,
   ThreadId,
@@ -1048,3 +1049,28 @@ it.effect(
     }).pipe(Effect.provide(makeHarnessLayer({ suffix: "collab-link-code", calls })));
   },
 );
+
+const decodeUpdateUsersInput = Schema.decodeUnknownSync(ProjectHubSlackUpdateUsersInput);
+
+it("rejects projectId on environment-admin add/remove wire payloads", () => {
+  expect(() =>
+    decodeUpdateUsersInput({
+      action: "add",
+      userId: "U02BOB01",
+      projectId: "proj-a",
+    }),
+  ).toThrow();
+  expect(() =>
+    decodeUpdateUsersInput({
+      action: "remove",
+      userId: "U02BOB01",
+      projectId: "proj-a",
+    }),
+  ).toThrow();
+  const validAdmin = decodeUpdateUsersInput({
+    action: "add",
+    userId: "U02BOB01",
+    displayName: "Bob",
+  });
+  expect(validAdmin).toEqual({ action: "add", userId: "U02BOB01", displayName: "Bob" });
+});
