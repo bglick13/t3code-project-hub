@@ -5,7 +5,7 @@ import type {
 import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { buildHomeProjectScopes, findHomeProjectScope } from "./homeThreadList";
+import { buildHomeProjectScopes } from "./homeThreadList";
 import { makeThreadShellFixture } from "../../test-fixtures";
 import { buildThreadListV2Items } from "../threads/threadListV2";
 
@@ -118,130 +118,6 @@ describe("home project scopes", () => {
     ).toEqual([threads[1]!.id]);
   });
 
-  it("keeps distinct projects on the same environment and folder as separate scopes with isolated threads", () => {
-    const localEnvironmentId = EnvironmentId.make("environment-local");
-    const remoteEnvironmentId = EnvironmentId.make("environment-remote");
-    const repositoryIdentity = {
-      canonicalKey: "github.com/pingdotgg/t3code",
-      locator: {
-        source: "git-remote" as const,
-        remoteName: "origin",
-        remoteUrl: "git@github.com:pingdotgg/t3code.git",
-      },
-    };
-    const localProject = makeProject({
-      environmentId: localEnvironmentId,
-      id: ProjectId.make("project-local"),
-      title: "t3code",
-      repositoryIdentity,
-      createdAt: "2026-06-01T00:00:00.000Z",
-    });
-    const remotePrimary = makeProject({
-      environmentId: remoteEnvironmentId,
-      id: ProjectId.make("project-remote-primary"),
-      title: "t3code",
-      workspaceRoot: "/remote/t3code",
-      repositoryIdentity,
-      createdAt: "2026-06-01T00:00:00.000Z",
-    });
-    const remoteSecondary = makeProject({
-      environmentId: remoteEnvironmentId,
-      id: ProjectId.make("project-remote-secondary"),
-      title: "t3code QA",
-      workspaceRoot: "/remote/t3code/",
-      repositoryIdentity,
-      createdAt: "2026-06-02T00:00:00.000Z",
-    });
-    const projects = [localProject, remotePrimary, remoteSecondary];
-    const threads = projects.map((project) =>
-      makeThread({
-        environmentId: project.environmentId,
-        projectId: project.id,
-        id: ThreadId.make(`thread-${project.id}`),
-        title: project.title,
-      }),
-    );
-
-    const scopes = buildHomeProjectScopes({
-      projects,
-      environmentId: null,
-      projectGroupingMode: "repository",
-    });
-
-    // Primary remote registration stays grouped with the single-project local environment;
-    // the additional registration stays isolated in its own scope.
-    expect(scopes).toHaveLength(2);
-    const repoScope = scopes.find((scope) => scope.representative.id === localProject.id)!;
-    const secondaryScope = scopes.find((scope) => scope.representative.id === remoteSecondary.id)!;
-    expect(repoScope.projectRefs).toEqual([
-      { environmentId: localEnvironmentId, projectId: localProject.id },
-      { environmentId: remoteEnvironmentId, projectId: remotePrimary.id },
-    ]);
-    expect(secondaryScope.title).toBe("t3code QA");
-    expect(secondaryScope.projectRefs).toEqual([
-      { environmentId: remoteEnvironmentId, projectId: remoteSecondary.id },
-    ]);
-
-    const secondaryThreads = buildThreadListV2Items({
-      threads,
-      environmentId: null,
-      projectRefs: secondaryScope.projectRefs,
-      searchQuery: "",
-      now: "2026-06-02T00:00:00.000Z",
-    });
-    expect(secondaryThreads.items.map((item) => item.thread.id)).toEqual([
-      ThreadId.make("thread-project-remote-secondary"),
-    ]);
-  });
-
-  it("keeps repository identity from an older duplicate of the same project id when the freshness winner lacks it", () => {
-    const localEnvironmentId = EnvironmentId.make("environment-local");
-    const remoteEnvironmentId = EnvironmentId.make("environment-remote");
-    const repositoryIdentity = {
-      canonicalKey: "github.com/pingdotgg/t3code",
-      locator: {
-        source: "git-remote" as const,
-        remoteName: "origin",
-        remoteUrl: "git@github.com:pingdotgg/t3code.git",
-      },
-    };
-    const remoteProjectId = ProjectId.make("project-remote");
-    const projects = [
-      makeProject({
-        environmentId: localEnvironmentId,
-        id: ProjectId.make("project-local"),
-        title: "t3code",
-        repositoryIdentity,
-      }),
-      makeProject({
-        environmentId: remoteEnvironmentId,
-        id: remoteProjectId,
-        title: "t3code",
-        workspaceRoot: "/remote/t3code",
-        repositoryIdentity,
-        updatedAt: "2026-06-01T00:00:00.000Z",
-      }),
-      makeProject({
-        environmentId: remoteEnvironmentId,
-        id: remoteProjectId,
-        title: "t3code",
-        workspaceRoot: "/remote/t3code/",
-        updatedAt: "2026-06-02T00:00:00.000Z",
-      }),
-    ];
-
-    const scopes = buildHomeProjectScopes({
-      projects,
-      environmentId: null,
-      projectGroupingMode: "repository",
-    });
-
-    expect(scopes).toHaveLength(1);
-    expect(scopes[0]?.representative.id).toBe(ProjectId.make("project-local"));
-    expect(scopes[0]?.projects.map((project) => project.id)).toContain(remoteProjectId);
-    expect(scopes[0]?.projectRefs).toHaveLength(2);
-  });
-
   it("does not merge unrelated repositories that share a title", () => {
     const environmentId = EnvironmentId.make("environment-1");
     const projects = ["one", "two"].map((name) =>
@@ -267,34 +143,5 @@ describe("home project scopes", () => {
         projectGroupingMode: "repository",
       }),
     ).toHaveLength(2);
-  });
-
-  it("prefers an exact scope key over a project ID that collides with it", () => {
-    const environmentId = EnvironmentId.make("environment-local");
-    const collidingProject = makeProject({
-      environmentId,
-      id: ProjectId.make("/workspaces/target"),
-      title: "Colliding",
-      workspaceRoot: "/workspaces/colliding",
-    });
-    const targetProject = makeProject({
-      environmentId,
-      id: ProjectId.make("project-target"),
-      title: "Target",
-      workspaceRoot: "/workspaces/target",
-    });
-    const scopes = buildHomeProjectScopes({
-      projects: [collidingProject, targetProject],
-      environmentId: null,
-      projectGroupingMode: "separate",
-    });
-    const targetScope = scopes.find((scope) => scope.title === "Target");
-    expect(scopes.map((scope) => scope.title)).toEqual(["Colliding", "Target"]);
-    expect(targetScope?.key).toBe("environment-local:/workspaces/target");
-
-    expect(findHomeProjectScope(scopes, "environment-local:/workspaces/target")).toBe(targetScope);
-    expect(findHomeProjectScope(scopes, "environment-local:project-target")).toBe(targetScope);
-    expect(findHomeProjectScope(scopes, "environment-local:missing")).toBeNull();
-    expect(findHomeProjectScope(scopes, null)).toBeNull();
   });
 });

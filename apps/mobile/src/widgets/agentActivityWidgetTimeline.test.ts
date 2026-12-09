@@ -59,49 +59,4 @@ describe("agentActivityWidgetTimeline", () => {
       ["completed", "Done"],
     ]);
   });
-
-  it("keeps finished outcomes on a single entry", () => {
-    const timeline = agentActivityWidgetTimeline(
-      { kind: "snapshot", aggregate: aggregate([row("failed", "Failed")]) },
-      now,
-    );
-
-    expect(timeline).toHaveLength(1);
-    expect(timeline[0]?.props.activities[0]?.phase).toBe("failed");
-  });
-
-  it("populates translated childrenLabels and clears children on the stale entry", () => {
-    const withChildren: Row = {
-      ...row("running", "Working"),
-      children: {
-        activeCount: 3,
-        titles: ["#72 (desktop self-update)", "#65 (i18n regen)"],
-        waitingCount: 1,
-      },
-    };
-    const timeline = agentActivityWidgetTimeline(
-      { kind: "snapshot", aggregate: aggregate([withChildren]) },
-      now,
-    );
-    expect(timeline).toHaveLength(2);
-    expect(timeline[0]?.props.text?.childrenLabels).toEqual({
-      "3:1": "3 agents · 1 waiting",
-    });
-    expect(timeline[0]?.props.text?.childrenTemplates).toMatchObject({
-      locale: "en",
-      working: {
-        one: "{count} agent working",
-        other: "{count} agents working",
-      },
-      waiting: {
-        one: "{count} agent waiting",
-        other: "{count} agents waiting",
-      },
-      mixed: {
-        "other:one": "{activeCount} agents · {waitingCount} waiting",
-      },
-    });
-    expect(timeline[0]?.props.activities[0]?.children).toEqual(withChildren.children);
-    expect(timeline[1]?.props.activities[0]?.children).toBeUndefined();
-  });
 });

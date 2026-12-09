@@ -18,6 +18,7 @@
     "apps/web/vite.config.ts",
     "apps/mobile/src/**",
     "apps/mobile/app.config.ts",
+    "apps/mobile-nitro/src/**",
     "apps/desktop/src/**",
     "packages/client-runtime/src/**",
     "packages/shared/src/**",

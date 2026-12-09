@@ -126,7 +126,7 @@ const makeConnectReachabilityLayer = (
   Layer.succeed(
     ConnectReachability.ConnectReachability,
     ConnectReachability.ConnectReachability.of({
-      latest: Ref.get(reachabilityRef),
+      latest: () => Ref.get(reachabilityRef),
       check:
         onCheck ??
         Ref.get(reachabilityRef).pipe(

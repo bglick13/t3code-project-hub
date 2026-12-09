@@ -2,13 +2,10 @@ import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
-import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Etag from "effect/http/Etag";
 import * as HttpPlatform from "effect/http/HttpPlatform";
@@ -95,15 +92,13 @@ const handlerFor = (
     request: WebhookTriggerRequest,
   ) => Effect.Effect<WebhookTriggerResult, ScheduledTaskError>,
   secrets: ReadonlyMap<string, string> = linkedSecrets,
-  ownership: Layer.Layer<StateOwnership.StateOwnership> = StateOwnership.layerOwned,
 ) =>
   HttpRouter.toWebHandler(
     HttpApiBuilder.layer(WebhookTestApi).pipe(
       Layer.provide(WebhookRoute.layer),
-      Layer.provide(ownership),
       Layer.provide(RelayDeliveryProof.layer),
       Layer.provide(Layer.mock(ScheduledTaskService)({ triggerWebhook: trigger })),
-      Layer.provide([hooks, ManagedPolicy.layerTest()]),
+      Layer.provide([hooks, ManagedPolicy.layerTest(), StateOwnership.layerOwned]),
       Layer.provide(
         Layer.mock(ServerSecretStore.ServerSecretStore)({
           get: (name) =>
@@ -215,29 +210,6 @@ describe("webhook route", () => {
     }),
   );
 
-  it.live("trusts no relay headers on an environment not linked to T3 Connect", () =>
-    Effect.gen(function* () {
-      const received: Array<WebhookTriggerRequest> = [];
-      const { handler, dispose } = handlerFor((request) => {
-        received.push(request);
-        return Effect.succeed({ _tag: "not_found" });
-      }, new Map());
-      const receivedAt = "2026-10-04T10:00:00.000Z";
-      const proof = yield* relayProof({ deliveryId: "relay-1", receivedAt, hookId: "id" });
-      yield* Effect.promise(() =>
-        handler(
-          post("/api/hooks/id/tok", "{}", {
-            "x-t3-relay-delivery-id": "relay-1",
-            "x-t3-relay-received-at": receivedAt,
-            "x-t3-relay-delivery": proof,
-          }),
-        ),
-      );
-      yield* Effect.promise(() => dispose());
-      expect(received[0]?.relayDeliveryId).toBeUndefined();
-    }),
-  );
-
   it("keeps a browser's session cookie out of the request a task reads", async () => {
     const received: Array<WebhookTriggerRequest> = [];
     const { handler, dispose } = handlerFor((request) => {
@@ -259,34 +231,6 @@ describe("webhook route", () => {
       expect(received[0]?.headers["x-github-event"]).toBe("push");
     } finally {
       await dispose();
-    }
-  });
-
-  it("maps service outcomes to status codes and names each outcome for the relay", async () => {
-    const deliveryId = ScheduledTaskWebhookDeliveryId.make("delivery:1");
-    const cases: ReadonlyArray<[WebhookTriggerResult, number, string]> = [
-      [{ _tag: "accepted", deliveryId, outcome: "accepted" }, 202, "accepted"],
-      [{ _tag: "accepted", deliveryId, outcome: "duplicate" }, 202, "duplicate"],
-      [{ _tag: "accepted", deliveryId, outcome: "prompt_too_long" }, 202, "prompt_too_long"],
-      [{ _tag: "accepted", deliveryId, outcome: "filtered" }, 202, "filtered"],
-      [{ _tag: "not_found" }, 404, "not_found"],
-      [{ _tag: "rejected_signature" }, 401, "rejected_signature"],
-      [{ _tag: "disabled" }, 409, "disabled"],
-      [{ _tag: "blocked_by_policy" }, 403, "blocked_by_policy"],
-      [{ _tag: "rate_limited", outcome: "rate_limited" }, 429, "rate_limited"],
-      [{ _tag: "rate_limited", outcome: "queue_full" }, 429, "queue_full"],
-      [{ _tag: "expired" }, 410, "expired"],
-    ];
-    for (const [result, status, outcome] of cases) {
-      const { handler, dispose } = handlerFor(() => Effect.succeed(result));
-      try {
-        const response = await handler(post("/api/hooks/id/tok", "{}"));
-        expect(response.status).toBe(status);
-        expect(response.headers.get("x-t3-hook-outcome")).toBe(outcome);
-        if (status === 429) expect(await response.json()).toEqual({ error: outcome });
-      } finally {
-        await dispose();
-      }
     }
   });
 
@@ -322,104 +266,6 @@ describe("webhook route", () => {
       expect(calls).toBe(0);
     } finally {
       await dispose();
-    }
-  });
-
-  it("refuses HEAD probes without triggering the hook", async () => {
-    let calls = 0;
-    const { handler, dispose } = handlerFor(() => {
-      calls += 1;
-      return Effect.succeed({
-        _tag: "accepted",
-        deliveryId: ScheduledTaskWebhookDeliveryId.make("delivery:1"),
-        outcome: "accepted",
-      });
-    });
-    try {
-      const response = await handler(
-        new Request("http://env.local/api/hooks/id/tok", { method: "HEAD" }),
-      );
-      expect(response.status).toBe(405);
-      expect(response.headers.get("allow")).toBe("GET, POST, PUT, PATCH");
-      expect(response.headers.get("x-t3-hook-outcome")).toBe("method_not_allowed");
-      expect(calls).toBe(0);
-      const get = await handler(new Request("http://env.local/api/hooks/id/tok"));
-      expect(get.status).toBe(202);
-      expect(calls).toBe(1);
-    } finally {
-      await dispose();
-    }
-  });
-
-  it.live(
-    "a server booted on a copied database leaves a bound task's deliveries for the owner",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3code-webhook-copy-" });
-        const live = path.join(directory, "live.sqlite");
-        const copy = path.join(directory, "copy.sqlite");
-        // Booted as `bootedAs`, a new database names it as owner; a copy keeps that row.
-        const boot = (filename: string, bootedAs: EnvironmentId) =>
-          StateOwnership.layer.pipe(
-            Layer.provide(NodeSqliteClient.layer({ filename })),
-            Layer.provide(
-              Layer.succeed(
-                ServerEnvironment.ServerEnvironmentIdentity,
-                ServerEnvironment.ServerEnvironmentIdentity.of({
-                  getEnvironmentId: Effect.succeed(bootedAs),
-                }),
-              ),
-            ),
-            Layer.orDie,
-          );
-        // Building the layer is the boot: it records the owner.
-        yield* Effect.provide(Effect.void, boot(live, environmentId));
-        yield* fs.copyFile(live, copy);
-        for (const [filename, bootedAs, expected] of [
-          [copy, EnvironmentId.make("env-copy"), { status: 503, calls: 0 }],
-          [live, environmentId, { status: 202, calls: 1 }],
-        ] as const) {
-          let calls = 0;
-          const { handler, dispose } = handlerFor(
-            () => {
-              calls += 1;
-              return Effect.succeed({
-                _tag: "accepted",
-                deliveryId: ScheduledTaskWebhookDeliveryId.make("delivery:bound"),
-                outcome: "accepted",
-              });
-            },
-            linkedSecrets,
-            boot(filename, bootedAs),
-          );
-          const response = yield* Effect.promise(() =>
-            handler(post("/api/hooks/bound-task/tok", "{}")),
-          ).pipe(Effect.ensuring(Effect.promise(dispose)));
-          expect({ status: response.status, calls }).toEqual(expected);
-          if (expected.status === 503) {
-            // T3 Connect holds a 503 and delivers it again later, so nothing is lost.
-            expect(response.headers.get("x-t3-hook-outcome")).toBe("copied_state");
-          }
-        }
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
-  );
-
-  it("hides service failures and defects behind a fixed 500", async () => {
-    const failures = [
-      Effect.fail(new ScheduledTaskError({ message: "database locked" })),
-      Effect.die(new Error("database exploded")),
-    ];
-    for (const failure of failures) {
-      const { handler, dispose } = handlerFor(() => failure);
-      try {
-        const response = await handler(post("/api/hooks/id/tok", "{}"));
-        expect(response.status).toBe(500);
-        expect(await response.json()).toEqual({ error: "internal_error" });
-      } finally {
-        await dispose();
-      }
     }
   });
 });

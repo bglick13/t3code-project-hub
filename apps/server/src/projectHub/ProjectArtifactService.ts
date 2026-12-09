@@ -506,7 +506,7 @@ const make = Effect.gen(function* () {
         });
       }
       if (Option.isSome(htmlRenderOpt)) {
-        preparedContent = yield* htmlRenderOpt.value.prepare(preparedContent).pipe(
+        preparedContent = yield* htmlRenderOpt.value.prepare(preparedContent, false).pipe(
           Effect.mapError(
             (error) =>
               new ProjectHubValidationError({

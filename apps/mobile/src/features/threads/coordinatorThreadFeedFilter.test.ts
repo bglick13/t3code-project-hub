@@ -8,7 +8,10 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import type { ThreadFeedEntry, ThreadFeedMessage } from "../../lib/threadActivity";
+import type {
+  ThreadFeedEntry,
+  ThreadFeedMessage,
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import {
   applyCoordinatorFilterToThreadFeed,
   coordinatorAutomatedPromptRowIdForMessage,

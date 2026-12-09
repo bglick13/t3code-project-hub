@@ -141,6 +141,7 @@ export const AnalyticsMcpToolErrorCode = Schema.Literals([
   "device_error",
   "pull_request_error",
   "issue_error",
+  "cancelled",
   "exception",
   "unknown",
 ]);

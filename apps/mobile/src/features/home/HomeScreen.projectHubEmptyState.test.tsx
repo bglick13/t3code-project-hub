@@ -40,6 +40,13 @@ vi.mock("react-native-gesture-handler", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
 }));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "uuid" }));
+vi.mock("expo-secure-store", () => ({
+  getItemAsync: vi.fn().mockResolvedValue(null),
+  setItemAsync: vi.fn().mockResolvedValue(undefined),
+  deleteItemAsync: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("../../state/olderSettledShelf", () => ({ showMoreOlderSettled: vi.fn() }));
 
 vi.mock("@legendapp/list/reanimated", () => ({
   AnimatedLegendList: ({
@@ -73,6 +80,20 @@ vi.mock("../../components/ui/useAndroidControlSizing", () => ({
   useAndroidControlSizing: () => ({ fabClearance: 0 }),
 }));
 vi.mock("../threads/threadListAnimations", () => ({ THREAD_LIST_ROW_LAYOUT: undefined }));
+vi.mock("./ThreadUndoNotice", () => ({ ThreadUndoNotice: () => null }));
+vi.mock("../settings/appearance/AppearancePreferencesProvider", () => ({
+  useAndroidFloatingTabs: () => false,
+}));
+vi.mock("../../state/use-remote-environment-registry", () => ({
+  useSavedEnvironmentLabels: () => new Map(),
+}));
+vi.mock("../threads/ThreadListSelectionBar", () => ({
+  useThreadListSelection: () => ({
+    selectionBar: null,
+    selectedKeys: new Set(),
+    toggleSelection: vi.fn(),
+  }),
+}));
 vi.mock("../../native/NativeScrollViewMarker", () => ({
   NativeScrollViewMarker: ({ children }: { children?: ReactNode }) => <>{children}</>,
 }));
@@ -111,9 +132,20 @@ vi.mock("../../state/queries", () => ({
 }));
 vi.mock("../threads/threadMessageJump", () => ({ requestThreadMessageJump: vi.fn() }));
 vi.mock("../threads/useThreadListSearchMatches", () => ({
-  useThreadListSearchMatches: () => new Map(),
+  useThreadListSearchMatches: () => ({
+    search: {
+      query: "",
+      isPending: false,
+      failed: false,
+      matches: [],
+    },
+    searchMatches: new Map(),
+    projectTitleByKey: new Map(),
+    environmentLabelById: new Map(),
+  }),
 }));
 vi.mock("../threads/useThreadListV2", () => ({
+  useThreadListProjectFolders: () => [],
   useThreadListV2: () => ({
     layout: { settledCount: mockedV2Items.settledCount },
     items: mockedV2Items.items,
@@ -166,6 +198,7 @@ vi.mock("../../state/use-thread-outbox", () => ({
 }));
 vi.mock("../threads/thread-row-layout", () => ({ useThreadRowLayout: () => ({}) }));
 vi.mock("../threads/thread-list-v2-items", () => ({
+  renderThreadListV2ProjectFolderRow: () => null,
   ThreadListV2PendingRow: () => null,
   ThreadListV2Row: () => null,
   ThreadListV2SettledShelfHeader: () => null,
@@ -201,7 +234,13 @@ vi.mock("./thread-swipe-actions", () => ({
   SwipeableScrollGateProvider: ({ children }: { children?: ReactNode }) => <>{children}</>,
   useSwipeableScrollGate: () => ({ swipeEnabled: false, scrollGateHandlers: {} }),
 }));
-vi.mock("./FabScrollContext", () => ({ useFabScroll: () => undefined }));
+vi.mock("./FabScrollContext", async () => {
+  const { createContext } = await import("react");
+  return {
+    FabTopContext: createContext(null),
+    useFabScroll: () => undefined,
+  };
+});
 vi.mock("./home-launch-splash", () => ({
   holdLaunchSplashForHomeRows: () => undefined,
   settleLaunchSplashHomeRows: () => undefined,
@@ -218,6 +257,7 @@ vi.mock("../../components/projectHub/ProjectHubSidebarSection", () => ({
 }));
 
 import type { WorkspaceState } from "../../state/workspaceModel";
+import { IDLE_THREAD_SELECTION } from "@t3tools/client-runtime/state/thread-selection";
 import { HomeScreen } from "./HomeScreen";
 
 const READY_CATALOG_STATE: WorkspaceState = {
@@ -271,11 +311,14 @@ it("keeps ProjectHubSidebarSection mounted on empty thread lists and empty Andro
     <RegistryContext.Provider value={registry}>
       <HomeScreen
         visible
+        selection={IDLE_THREAD_SELECTION}
+        onSelectionChange={noop}
+        bulkActions={{} as never}
+        onOpenThread={noop}
         projects={[makeProject()]}
         threads={threads}
         pendingTasks={[]}
         catalogState={READY_CATALOG_STATE}
-        savedConnectionsById={{}}
         environments={[]}
         searchQuery={searchQuery}
         selectedEnvironmentId={null}

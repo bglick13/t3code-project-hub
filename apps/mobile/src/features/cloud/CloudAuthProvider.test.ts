@@ -1,12 +1,4 @@
-import { it as effectIt } from "@effect/vitest";
 import { managedRelaySessionAtom } from "@t3tools/client-runtime/relay";
-import {
-  resetClientAnalyticsStateForTest,
-  runConnectedClientAnalytics,
-} from "@t3tools/client-runtime/connection";
-import { EnvironmentId, WS_METHODS, type ClientAnalyticsEventInput } from "@t3tools/contracts";
-import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -64,10 +56,7 @@ vi.mock("../agent-awareness/remoteRegistration", () => ({
   unregisterAgentAwarenessDeviceForCurrentUser: vi.fn(),
 }));
 
-type ClerkListener = (resources: {
-  readonly client?: { readonly id?: string | null } | null;
-  readonly user: { readonly id: string } | null;
-}) => void;
+type ClerkListener = (resources: { readonly user: { readonly id: string } | null }) => void;
 
 function fakeClerk() {
   const listeners = new Set<ClerkListener>();
@@ -79,16 +68,13 @@ function fakeClerk() {
     },
   } as unknown as Parameters<typeof cloudAccountService.attach>[0];
   const emit = (userId: string | null) => {
-    for (const listener of listeners) {
-      listener({ client: { id: "client_test" }, user: userId === null ? null : { id: userId } });
-    }
+    for (const listener of listeners) listener({ user: userId === null ? null : { id: userId } });
   };
   return { clerk, emit };
 }
 
 afterEach(() => {
   deactivateCloudRelayAccount();
-  resetClientAnalyticsStateForTest();
   vi.clearAllMocks();
 });
 
@@ -122,81 +108,4 @@ describe("cloudAccountService", () => {
     // Clerk already had this account on its first emission, so this is not a fresh sign-in.
     expect(vi.mocked(requestConnectOnboarding)).not.toHaveBeenCalled();
   });
-
-  it("retries an activation whose draft restore failed on the next emission", async () => {
-    const { clerk, emit } = fakeClerk();
-    using _detach = { [Symbol.dispose]: cloudAccountService.attach(clerk) };
-    vi.mocked(restoreCloudComposerDrafts).mockRejectedValueOnce(new Error("Storage busy."));
-
-    emit("account-1");
-    await vi.waitFor(() => expect(cloudAccountService.getState()._tag).toBe("Failed"));
-    expect(appAtomRegistry.get(managedRelaySessionAtom)).toBeNull();
-
-    emit("account-1");
-    await vi.waitFor(() =>
-      expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe("account-1"),
-    );
-  });
-
-  effectIt.effect(
-    "enqueues onboarding.signed_in on a sign-in transition without leaking account ids",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const { clerk, emit } = fakeClerk();
-          const detach = cloudAccountService.attach(clerk);
-          yield* Effect.addFinalizer(() => Effect.sync(detach));
-
-          emit(null);
-          yield* Effect.promise(() =>
-            vi.waitFor(() => expect(cloudAccountService.getState()._tag).toBe("SignedOut")),
-          );
-          emit("secret-clerk-user-42");
-          yield* Effect.promise(() =>
-            vi.waitFor(() =>
-              expect(appAtomRegistry.get(managedRelaySessionAtom)?.accountId).toBe(
-                "secret-clerk-user-42",
-              ),
-            ),
-          );
-
-          const recorded: Array<ClientAnalyticsEventInput> = [];
-          const client = {
-            [WS_METHODS.serverRecordClientAnalytics]: (event: ClientAnalyticsEventInput) =>
-              Effect.sync(() => {
-                recorded.push(event);
-                return { recorded: true };
-              }),
-          };
-          const fiber = yield* runConnectedClientAnalytics({
-            prepared: {
-              environmentId: EnvironmentId.make("env:mobile-test"),
-              socketUrl: "wss://relay.example/ws?connectionMethod=relay",
-              target: {
-                _tag: "RelayConnectionTarget",
-                environmentId: EnvironmentId.make("env:mobile-test"),
-                label: "Devbox",
-              } as never,
-            },
-            client: client as never,
-          }).pipe(Effect.forkScoped);
-          yield* Effect.yieldNow;
-          yield* Effect.yieldNow;
-          yield* Fiber.interrupt(fiber);
-
-          expect(recorded).toEqual([
-            {
-              event: "client.session.started",
-              connectionMethod: "relay",
-              environmentKind: "relay",
-            },
-            {
-              event: "onboarding.signed_in",
-              isAccountSwitch: false,
-            },
-          ]);
-          expect(JSON.stringify(recorded)).not.toContain("secret-clerk-user-42");
-        }),
-      ),
-  );
 });

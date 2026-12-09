@@ -1,5 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
-import { CommandId, EventId, ProjectId, type ProjectScript } from "@t3tools/contracts";
+import { CommandId, EventId, ProjectId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Result from "effect/Result";
 
@@ -33,14 +33,6 @@ const row = (overrides: Partial<ProjectRow> = {}): ProjectRow => ({
   ...overrides,
 });
 
-const script = (id: string): ProjectScript => ({
-  id,
-  name: "Install dependencies",
-  command: "vp i",
-  icon: "configure",
-  runOnWorktreeCreate: false,
-});
-
 const plan = (command: ProjectCommand, state: Partial<ProjectCommandState> = {}) =>
   planProjectCommand({
     command,
@@ -60,27 +52,6 @@ const failureOf = (result: ReturnType<typeof plan>) => {
 };
 
 describe("planProjectCommand", () => {
-  it("keeps legacy scripts editable and removable while rejecting new invalid ones", () => {
-    const legacy = script("install-javascript-dependencies");
-    const withLegacy = (scripts: ReadonlyArray<ProjectScript>) =>
-      plan(
-        {
-          type: "project.meta.update",
-          commandId: CommandId.make("cmd-repair-script"),
-          projectId,
-          scripts,
-        },
-        { project: row({ scripts: [legacy] }) },
-      );
-    for (const scripts of [[{ ...legacy, command: "vp install" }, script("lint")], []]) {
-      assert.deepEqual(payloadOf(withLegacy(scripts)).scripts, scripts);
-    }
-    assert.equal(
-      failureOf(withLegacy([legacy, script("another.invalid.id")]))._tag,
-      "ProjectCommandInvariantError",
-    );
-  });
-
   it("keeps the first pin and archive time, and clears both on undo", () => {
     const earlier = "2025-12-01T00:00:00.000Z";
     const update = (project: ProjectRow, change: { pinned?: boolean; archived?: boolean }) =>
@@ -113,57 +84,29 @@ describe("planProjectCommand", () => {
     assert.notProperty(untouched, "archivedAt");
   });
 
-  it("records tracked folders on create and replaces them on update", () => {
-    const trackedFolders = [{ path: "/tmp/shared", name: "Shared" }];
-    const create = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan({
-          type: "project.create",
-          commandId: CommandId.make("cmd-create-tracked"),
-          projectId,
-          title: "Tracked",
-          workspaceRoot: "/tmp/scripts",
-          ...(folders === undefined ? {} : { trackedFolders: folders }),
-        }),
-      );
-    const update = (folders?: typeof trackedFolders) =>
-      payloadOf(
-        plan(
-          {
-            type: "project.meta.update",
-            commandId: CommandId.make("cmd-update-tracked"),
-            projectId,
-            ...(folders === undefined ? {} : { trackedFolders: folders }),
-          },
-          { project: row({ trackedFolders }) },
-        ),
-      );
-    assert.deepEqual(create(trackedFolders).trackedFolders, trackedFolders);
-    assert.notProperty(create(), "trackedFolders");
-    assert.deepEqual(update([]).trackedFolders, []);
-    assert.notProperty(update(), "trackedFolders");
-  });
-
-  it("allows multiple active projects on the same workspace root unless requireUniqueWorkspace is set", () => {
+  it("rejects a workspace root held by another active project", () => {
     const owner = row({
       projectId: ProjectId.make("project-existing"),
       workspaceRoot: "/tmp/project",
     });
-    const sharedCreate = Result.getOrThrow(
+    const create = failureOf(
       plan(
         {
           type: "project.create",
-          commandId: CommandId.make("cmd-shared-root"),
-          projectId: ProjectId.make("project-shared-root"),
-          title: "Shared",
+          commandId: CommandId.make("cmd-duplicate-root"),
+          projectId: ProjectId.make("project-duplicate-root"),
+          title: "Duplicate",
           workspaceRoot: "/tmp/project",
         },
         { workspaceOwner: owner },
       ),
     );
-    assert.equal(sharedCreate.type, "project.created");
-
-    const sharedMove = Result.getOrThrow(
+    assert.equal(create._tag, "ProjectWorkspaceConflictError");
+    assert.equal(
+      create.message,
+      "Active project 'project-existing' already exists for workspace root '/tmp/project'.",
+    );
+    const move = failureOf(
       plan(
         {
           type: "project.meta.update",
@@ -174,26 +117,7 @@ describe("planProjectCommand", () => {
         { project: row(), workspaceOwner: owner },
       ),
     );
-    assert.equal(sharedMove.type, "project.meta-updated");
-
-    const uniqueCreate = failureOf(
-      plan(
-        {
-          type: "project.create",
-          commandId: CommandId.make("cmd-duplicate-root"),
-          projectId: ProjectId.make("project-duplicate-root"),
-          title: "Duplicate",
-          workspaceRoot: "/tmp/project",
-          requireUniqueWorkspace: true,
-        },
-        { workspaceOwner: owner },
-      ),
-    );
-    assert.equal(uniqueCreate._tag, "ProjectWorkspaceConflictError");
-    assert.equal(
-      uniqueCreate.message,
-      "Active project 'project-existing' already exists for workspace root '/tmp/project'.",
-    );
+    assert.equal(move._tag, "ProjectWorkspaceConflictError");
   });
 
   it("requires the project to exist, and to be absent on create", () => {

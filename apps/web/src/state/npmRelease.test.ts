@@ -1,18 +1,13 @@
 import * as NodeAssert from "node:assert/strict";
 
-import { EnvironmentId, ServerConfig, ServerNpmReleaseError } from "@t3tools/contracts";
+import { EnvironmentId, ServerConfig } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
-import * as Cause from "effect/Cause";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
-import {
-  npmReleaseAtom,
-  npmReleaseFailureMessage,
-  releaseLookupRepositoryAtom,
-} from "./npmRelease";
+import { npmReleaseAtom } from "./npmRelease";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 
@@ -31,18 +26,13 @@ const first = EnvironmentId.make("first");
 const second = EnvironmentId.make("second");
 const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
 
-const configFor = (
-  environmentId: EnvironmentId | null,
-  supported = true,
-  releaseRepository?: string,
-) =>
+const configFor = (environmentId: EnvironmentId | null, supported = true) =>
   decodeServerConfig({
     environment: {
       environmentId,
       label: environmentId,
       platform: { os: "linux", arch: "x64" },
       serverVersion: version,
-      ...(releaseRepository === undefined ? {} : { releaseRepository }),
       capabilities: {
         repositoryIdentity: true,
         ...(supported ? { npmReleaseLookup: true } : {}),
@@ -114,113 +104,3 @@ it.effect(
       }
     }),
 );
-
-it.effect("resolves track metadata through a supporting server when there is no primary", () =>
-  Effect.gen(function* () {
-    const query = setup();
-    vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
-      Atom.make(
-        environmentId === first ? configFor(environmentId, false) : configFor(environmentId),
-      ),
-    );
-    query.mockReturnValue(Atom.make(AsyncResult.success({ version })));
-    const registry = AtomRegistry.make();
-    const release = npmReleaseAtom("nightly");
-    const unmount = registry.mount(release);
-    try {
-      expect(yield* AtomRegistry.getResult(registry, release, { suspendOnWaiting: true })).toEqual({
-        version,
-        databaseMigration: undefined,
-      });
-      expect(query).toHaveBeenCalledWith({ environmentId: second, input: { spec: "nightly" } });
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  }),
-);
-
-it.effect("does not call an unsupported RPC or fetch public npm for an older primary server", () =>
-  Effect.gen(function* () {
-    const query = setup(false);
-    using fetch = vi
-      .spyOn(globalThis, "fetch")
-      .mockRejectedValue(new Error("Unexpected browser fetch"));
-    const registry = AtomRegistry.make();
-    NodeAssert.ok(
-      Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
-      "Expected the mocked primary environment atom to be writable.",
-    );
-    registry.set(primaryEnvironmentIdAtom, first);
-    const release = npmReleaseAtom("latest");
-    const unmount = registry.mount(release);
-    try {
-      const error = yield* AtomRegistry.getResult(registry, release).pipe(Effect.flip);
-      expect(npmReleaseFailureMessage(Cause.fail(error))).toContain(
-        "Update it before switching tracks",
-      );
-      expect(query).not.toHaveBeenCalled();
-      expect(fetch).not.toHaveBeenCalled();
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  }),
-);
-
-it("only displays the safe release error, not arbitrary transport diagnostics", () => {
-  const error = new ServerNpmReleaseError({ reason: "Install npm on the server's PATH." });
-  expect(npmReleaseFailureMessage(Cause.fail(error))).toBe(error.message);
-  expect(
-    npmReleaseFailureMessage(Cause.fail(new Error("sensitive transport details"))),
-  ).not.toContain("sensitive");
-});
-
-it.effect("labels the release with the repository the answering server installs from", () =>
-  Effect.gen(function* () {
-    const query = setup();
-    vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
-      Atom.make(configFor(environmentId, true, "pangramlabs/t3code-project-hub")),
-    );
-    query.mockReturnValue(Atom.make(AsyncResult.success({ version, databaseMigration: 42 })));
-    const registry = AtomRegistry.make();
-    const release = npmReleaseAtom("nightly");
-    const unmount = registry.mount(release);
-    try {
-      expect(yield* AtomRegistry.getResult(registry, release, { suspendOnWaiting: true })).toEqual({
-        version,
-        databaseMigration: 42,
-        releaseRepository: "pangramlabs/t3code-project-hub",
-      });
-    } finally {
-      unmount();
-      registry.dispose();
-    }
-  }),
-);
-
-it("names the GitHub repository a fork server looks up, and none for npm", () => {
-  setup();
-  vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
-    Atom.make(
-      configFor(
-        environmentId,
-        true,
-        environmentId === second ? "pangramlabs/t3code-project-hub" : undefined,
-      ),
-    ),
-  );
-  NodeAssert.ok(
-    Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
-    "Expected the mocked primary environment atom to be writable.",
-  );
-  const registry = AtomRegistry.make();
-  try {
-    registry.set(primaryEnvironmentIdAtom, first);
-    expect(registry.get(releaseLookupRepositoryAtom)).toBeUndefined();
-    registry.set(primaryEnvironmentIdAtom, second);
-    expect(registry.get(releaseLookupRepositoryAtom)).toBe("pangramlabs/t3code-project-hub");
-  } finally {
-    registry.dispose();
-  }
-});

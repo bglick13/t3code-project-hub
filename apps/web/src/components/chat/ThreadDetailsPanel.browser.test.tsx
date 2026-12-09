@@ -21,9 +21,6 @@ const state = vi.hoisted(() => ({
   folder: "",
   pullRequests: [] as unknown[],
   configLoaded: true,
-  environmentConnected: true,
-  projectHubCapability: false,
-  projectHubEnabled: false,
   hasServerThread: true,
   statusAtom: null as unknown,
   refsAtom: null as unknown,
@@ -70,27 +67,6 @@ vi.mock(import("~/components/files/projectFilesQueryState"), async (importOrigin
   };
 });
 
-vi.mock(import("~/components/projectHub/projectHubUtils"), async (importOriginal) => {
-  const actual = await importOriginal();
-  return {
-    ...actual,
-    projectHubSummariesAcrossAtom: ((key: string) => {
-      const envIds = JSON.parse(key) as string[];
-      const map = new Map<string, { readonly enabled: boolean }>();
-      if (state.projectHubEnabled && envIds.includes("environment")) {
-        map.set("environment:project", { enabled: true });
-      }
-      return Atom.make(map);
-    }) as never,
-  };
-});
-
-vi.mock(import("~/state/environments"), async (importOriginal) => ({
-  ...(await importOriginal()),
-  useConnectedEnvironmentIds: () =>
-    state.environmentConnected ? [EnvironmentId.make("environment")] : [],
-}));
-
 vi.mock(import("~/state/entities"), async (importOriginal) => {
   const threadShell = (ref: unknown) =>
     ref === null || !state.hasServerThread
@@ -127,12 +103,7 @@ vi.mock(import("~/state/entities"), async (importOriginal) => {
                 EnvironmentId.make("environment"),
                 {
                   scratchWorkspaceRoot: SCRATCH_ROOT,
-                  environment: {
-                    capabilities: {
-                      pullRequests: true,
-                      ...(state.projectHubCapability ? { projectHub: true } : {}),
-                    },
-                  },
+                  environment: { capabilities: { pullRequests: true } },
                 },
               ],
             ]
@@ -213,33 +184,18 @@ const threadRef: ScopedThreadRef = {
 };
 const container = { width: 1200, height: 800 };
 const placement = { x: 908, y: 0, right: 12, width: 280, height: 400 } as const;
-const linkedPullRequest: ThreadPullRequestLink = {
-  host: "github.com",
-  repository: "pingdotgg/t3code",
-  number: 27513,
-  url: "https://github.com/pingdotgg/t3code/pull/27513",
-  source: "manual",
-  linkedAt: "2026-10-30T00:00:00.000Z",
-  snapshot: null,
-  stack: null,
-};
 
 function setup(input: {
   workspaceRoot: string;
   folder: string;
   pullRequests?: ThreadPullRequestLink[];
   configLoaded?: boolean;
-  environmentConnected?: boolean;
-  projectHubCapability?: boolean;
-  projectHubEnabled?: boolean;
   hasServerThread?: boolean;
   repo?: { currentBranch: string; refs: readonly VcsRef[] };
+  workingTree?: { insertions: number; deletions: number };
   draftId?: DraftId;
 }) {
   state.configLoaded = input.configLoaded ?? true;
-  state.environmentConnected = input.environmentConnected ?? true;
-  state.projectHubCapability = input.projectHubCapability ?? false;
-  state.projectHubEnabled = input.projectHubEnabled ?? false;
   state.workspaceRoot = input.workspaceRoot;
   state.folder = input.folder;
   state.pullRequests = input.pullRequests ?? [];
@@ -251,8 +207,13 @@ function setup(input: {
           hasPrimaryRemote: true,
           isDefaultRef: false,
           refName: input.repo.currentBranch,
-          hasWorkingTreeChanges: false,
-          workingTree: { rootPath: input.workspaceRoot, files: [], insertions: 0, deletions: 0 },
+          hasWorkingTreeChanges: input.workingTree !== undefined,
+          workingTree: {
+            rootPath: input.workspaceRoot,
+            files: [],
+            insertions: input.workingTree?.insertions ?? 0,
+            deletions: input.workingTree?.deletions ?? 0,
+          },
           hasUpstream: false,
           aheadCount: 0,
           behindCount: 0,
@@ -324,7 +285,6 @@ function Panel({
         lane: { padding: 48, minChatWidth: 640 },
         layout: resolveChatCanvasLayout({ container, preview: null }),
         previewKey: null,
-        registerTimeline: noop,
         measureDetailsCard: noop,
         detailsCardTopInset: 0,
         preferredDetailsCard: placement,
@@ -377,82 +337,6 @@ function Panel({
     </ChatCanvasContext>
   );
 }
-
-it("offers no git controls in a No project thread, but shows its linked pull request", async () => {
-  using fixture = setup({
-    workspaceRoot: SCRATCH_ROOT,
-    folder: `${SCRATCH_ROOT}/thread`,
-    pullRequests: [linkedPullRequest],
-  });
-  await using _screen = await render(<Panel fixture={fixture} />);
-  await expect.element(page.getByText("#27513")).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Initialize Git" }))
-    .not.toBeInTheDocument();
-});
-
-it("shows Current checkout where no worktree can come from, even when New worktree is the default", async () => {
-  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: SCRATCH_ROOT });
-  await using _screen = await render(<Panel fixture={fixture} draftEnvMode="worktree" />);
-  await expect.element(page.getByLabelText("Run context: Current checkout")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: /Run context/ })).not.toBeInTheDocument();
-});
-
-it("offers only machines where no worktree can come from and several machines exist", async () => {
-  using fixture = setup({ workspaceRoot: SCRATCH_ROOT, folder: SCRATCH_ROOT });
-  await using _screen = await render(
-    <Panel fixture={fixture} draftEnvMode="worktree" onMachines />,
-  );
-  await page.getByRole("button", { name: "Run context: This Mac, Current checkout" }).click();
-  await expect.element(page.getByText("Run on")).toBeVisible();
-  await expect.element(page.getByText("New worktree")).not.toBeInTheDocument();
-});
-
-it("shows a linked pull request in a folder that is not a git repository", async () => {
-  using fixture = setup({
-    workspaceRoot: "/work/plain",
-    folder: "/work/plain",
-    pullRequests: [linkedPullRequest],
-  });
-  await using _screen = await render(<Panel fixture={fixture} />);
-  await expect.element(page.getByRole("region", { name: "Workspace" })).toBeVisible();
-  await expect.element(page.getByText("#27513")).toBeVisible();
-  await expect.element(page.getByRole("button", { name: "Initialize Git" })).toBeVisible();
-});
-
-it("offers no Initialize Git before the server config says where No project lives", async () => {
-  using fixture = setup({
-    workspaceRoot: SCRATCH_ROOT,
-    folder: `${SCRATCH_ROOT}/thread`,
-    configLoaded: false,
-  });
-  await using _screen = await render(<Panel fixture={fixture} />);
-  await expect.element(page.getByRole("region", { name: "Workspace" })).toBeVisible();
-  await expect
-    .element(page.getByRole("button", { name: "Initialize Git" }))
-    .not.toBeInTheDocument();
-});
-
-it("lists the t3.json actions on disk when the actions menu opens again after the file changed", async () => {
-  using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
-  const t3Json = (name: string) =>
-    JSON.stringify({ scripts: [{ name, command: `npm run dev -- --port ${name.slice(-4)}` }] });
-  t3File.disk = t3Json("Dev 4100");
-  t3File.cached = t3File.disk;
-  await using _screen = await render(<Panel fixture={fixture} withScripts />);
-
-  const chooser = page.getByRole("button", { name: "Choose project action" });
-  await chooser.click();
-  await expect.element(page.getByRole("menuitem", { name: /Dev 4100/ })).toBeVisible();
-  await chooser.click();
-  await expect.element(page.getByRole("menu")).not.toBeInTheDocument();
-
-  // A setup hook rewrites this checkout's t3.json outside T3 Code.
-  t3File.disk = t3Json("Dev 4200");
-
-  await chooser.click();
-  await expect.element(page.getByRole("menuitem", { name: /Dev 4200/ })).toBeVisible();
-});
 
 it("updates the draft base branch instead of checking out a previous worktree when forceNewWorktree is set", async () => {
   const worktreePath = "/work/repo/.t3/worktrees/prev";
@@ -507,64 +391,19 @@ it("updates the draft base branch instead of checking out a previous worktree wh
   });
 });
 
-it("shows Enable Project Hub / Open Project Hub in the workspace section when capabilities.projectHub is true and hides it otherwise or on No project", async () => {
-  // Hidden when capability is absent.
-  {
-    using fixture = setup({ workspaceRoot: "/work/plain", folder: "/work/plain" });
-    await using _screen = await render(<Panel fixture={fixture} />);
-    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
-  }
+it("names the Changes row's line counts in words for screen readers", async () => {
+  using fixture = setup({
+    workspaceRoot: "/work/repo",
+    folder: "/work/repo",
+    repo: {
+      currentBranch: "feature",
+      refs: [{ name: "feature", current: true, isDefault: false, worktreePath: "/work/repo" }],
+    },
+    workingTree: { insertions: 84, deletions: 2 },
+  });
 
-  // Hidden on scratch ("No project") threads even when capability is present.
-  {
-    using fixture = setup({
-      workspaceRoot: SCRATCH_ROOT,
-      folder: `${SCRATCH_ROOT}/thread`,
-      projectHubCapability: true,
-    });
-    await using _screen = await render(<Panel fixture={fixture} />);
-    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
-  }
+  await using _screen = await render(<Panel fixture={fixture} isGitRepo />);
 
-  // Shows "Enable Project Hub" when not yet enabled and navigates to the Project Hub route.
-  {
-    using fixture = setup({
-      workspaceRoot: "/work/plain",
-      folder: "/work/plain",
-      projectHubCapability: true,
-      projectHubEnabled: false,
-    });
-    await using screen = await render(<Panel fixture={fixture} />);
-    const enableButton = page.getByRole("button", { name: "Enable Project Hub" });
-    await expect.element(enableButton).toBeVisible();
-    await enableButton.click();
-    await vi.waitFor(() => {
-      expect(screen.router?.state.location.pathname).toBe("/project-hub/environment/project");
-    });
-  }
-
-  // Hidden when the environment is disconnected even if cached capabilities.projectHub is true.
-  {
-    using fixture = setup({
-      workspaceRoot: "/work/plain",
-      folder: "/work/plain",
-      environmentConnected: false,
-      projectHubCapability: true,
-      projectHubEnabled: true,
-    });
-    await using _screen = await render(<Panel fixture={fixture} />);
-    await expect.element(page.getByRole("button", { name: /Project Hub/ })).not.toBeInTheDocument();
-  }
-
-  // Shows "Open Project Hub" when Hub is already enabled.
-  {
-    using fixture = setup({
-      workspaceRoot: "/work/plain",
-      folder: "/work/plain",
-      projectHubCapability: true,
-      projectHubEnabled: true,
-    });
-    await using _screen = await render(<Panel fixture={fixture} />);
-    await expect.element(page.getByRole("button", { name: "Open Project Hub" })).toBeVisible();
-  }
+  const changes = page.getByRole("button", { name: /^Changes/ });
+  await expect.element(changes).toHaveAccessibleName(/84 additions, 2 deletions/);
 });

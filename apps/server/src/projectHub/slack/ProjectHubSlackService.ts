@@ -763,6 +763,7 @@ const make = Effect.gen(function* () {
     if (relayConfig === null || !relayConfig.managedTunnelConfigured) {
       return false;
     }
+    let connectorPid: number | null = null;
     if (Option.isSome(endpointRuntimeOpt)) {
       const connector = yield* endpointRuntimeOpt.value.inspectConnector.pipe(
         Effect.orElseSucceed(() => null),
@@ -770,11 +771,15 @@ const make = Effect.gen(function* () {
       if (connector === null || (connector.readyConnections ?? 0) <= 0) {
         return false;
       }
+      connectorPid = connector.pid;
     }
     if (Option.isSome(connectReachabilityOpt)) {
-      const latest = yield* connectReachabilityOpt.value.latest.pipe(
-        Effect.orElseSucceed(() => Option.none()),
-      );
+      const latest = yield* connectReachabilityOpt.value
+        .latest({
+          configured: Option.isSome(endpointRuntimeOpt),
+          connectorPid,
+        })
+        .pipe(Effect.orElseSucceed(() => Option.none()));
       const relevantLatest = Option.filter(
         latest,
         (result) => !(result.status === "unreachable" && result.cause === "not_linked"),

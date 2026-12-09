@@ -29,6 +29,7 @@ import type {
 import {
   generatedThreadTitle,
   investigationUnsupported,
+  timeoutResponse,
   TranscriptionPostProcessingOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
@@ -373,7 +374,9 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
       operation: "generateBranchName",
       ...buildBranchNamePrompt(input),
       modelSelection: input.modelSelection,
-    });
+    }).pipe(
+      timeoutResponse({ operation: "generateBranchName", responseTimeout: input.responseTimeout }),
+    );
     return { branch: sanitizeBranchFragment(generated.branch) };
   });
   const generateThreadTitle: ProviderTextGeneration["generateThreadTitle"] = Effect.fn(

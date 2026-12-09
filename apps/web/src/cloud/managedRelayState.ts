@@ -10,10 +10,12 @@ import {
 import {
   createAtomCommandScheduler,
   createRuntimeCommand,
+  runAtomCommand,
 } from "@t3tools/client-runtime/state/runtime";
 import {
   type RelayClientDeviceRecord,
   type RelayClientEnvironmentRecord,
+  type RelayHostRequest,
   type RelayT3ChatLinkResponse,
 } from "@t3tools/contracts/relay";
 import type { EnvironmentId } from "@t3tools/contracts";
@@ -24,6 +26,7 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import { runtime } from "../lib/runtime";
 import { appAtomRegistry } from "../rpc/atomRegistry";
+import { relayEnvironmentDiscovery } from "../state/relay";
 
 const managedRelayAtomRuntime = Atom.runtime(
   Layer.effect(
@@ -34,7 +37,10 @@ const managedRelayAtomRuntime = Atom.runtime(
   ),
 );
 
-const managedRelayQueryManager = createManagedRelayQueryManager(managedRelayAtomRuntime);
+const managedRelayQueryManager = createManagedRelayQueryManager(managedRelayAtomRuntime, {
+  onHostLinked: (registry) =>
+    void runAtomCommand(registry, relayEnvironmentDiscovery.refreshAfterMutation, undefined),
+});
 
 const managedRelayMutationScheduler = createAtomCommandScheduler();
 
@@ -52,6 +58,35 @@ export const deregisterManagedRelayEnvironmentCommand = createRuntimeCommand(
   },
 );
 
+const accountSerial = {
+  mode: "serial",
+  key: (input: { readonly accountId: string }) => input.accountId,
+} as const;
+
+export const decideManagedRelayHostRequestCommand = createRuntimeCommand(managedRelayAtomRuntime, {
+  label: "web:managed-relay:decide-host-request",
+  scheduler: managedRelayMutationScheduler,
+  concurrency: accountSerial,
+  execute: (input: Parameters<typeof managedRelayQueryManager.decideHostRequest>[1], registry) =>
+    managedRelayQueryManager.decideHostRequest(registry, input),
+});
+
+const EMPTY_HOST_REQUESTS_ATOM = Atom.make(
+  AsyncResult.success<ReadonlyArray<RelayHostRequest>>([]),
+).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:host-requests:null"));
+
+/** Pending and approved machine requests. Polls while a component reads it. */
+export function useManagedRelayHostRequests() {
+  const accountId = useAtomValue(managedRelaySessionAtom)?.accountId ?? null;
+  const atom = accountId
+    ? managedRelayQueryManager.hostRequestsAtom(accountId)
+    : EMPTY_HOST_REQUESTS_ATOM;
+  const snapshot = readManagedRelaySnapshotState(useAtomValue(atom));
+  const refresh = () => {
+    if (accountId) managedRelayQueryManager.refreshHostRequests(appAtomRegistry, accountId);
+  };
+  return { ...snapshot, accountId, refresh };
+}
 const EMPTY_T3CHAT_LINK_ATOM = Atom.make(
   AsyncResult.success<RelayT3ChatLinkResponse>({ available: false, link: null }),
 ).pipe(Atom.keepAlive, Atom.withLabel("managed-relay:web:t3chat-link:null"));

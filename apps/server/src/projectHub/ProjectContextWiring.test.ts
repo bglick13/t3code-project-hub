@@ -289,6 +289,7 @@ const makeServerTopologyHarness = (input: {
       }
       return Effect.succeed({
         ...projection,
+        routableSubagents: [],
         hasConversation: false,
       } as never);
     },
@@ -297,11 +298,8 @@ const makeServerTopologyHarness = (input: {
         getRunCalls += 1;
         return projectionsByThread.get(threadId)?.runs.find((candidate) => candidate.id === runId);
       }),
-    getRuntimeRecoveryProjection: (threadId) =>
-      Effect.succeed({
-        ...projectionsByThread.get(threadId)!,
-        hasConversation: false,
-      } as never),
+    getInheritedBackgroundTurnItems: () => Effect.succeed([]),
+    getThread: (threadId) => Effect.succeed(projectionsByThread.get(threadId)!.thread),
     getThreadRecords: (threadId) => Effect.succeed(projectionsByThread.get(threadId)!),
     getForkSourceRunIds: () => Effect.succeed([]),
     getTurnItem: () => Effect.succeed(null),
@@ -443,7 +441,12 @@ const makeServerTopologyHarness = (input: {
             } as never),
         }),
         Layer.mock(TurnItemPositionStore.TurnItemPositionStoreV2)({}),
-        Layer.mock(ThreadWorktreeRestore)({ takeRecreated: () => Effect.undefined }),
+        Layer.mock(ThreadWorktreeRestore)({
+          markSetupPending: () => Effect.void,
+          pendingSetup: () => Effect.undefined,
+          setupDone: () => Effect.void,
+          runSetupOnce: (_worktreePath, setup) => setup,
+        }),
       ),
     ),
   );

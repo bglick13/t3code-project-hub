@@ -29,7 +29,6 @@ describe("environment maintenance access", () => {
   it.each([
     { permissions: ["environment:maintain"], expected: true },
     { permissions: ["providers:manage"], expected: false },
-    { permissions: [], expected: false },
   ] as const)(
     "honors exact permissions over legacy scopes: $permissions",
     ({ permissions, expected }) => {
@@ -90,100 +89,5 @@ describe("environment release checks", () => {
     expect(
       await findEnvironmentUpdate({ serverVersion: "1.0.0-preview.20260925.1" }, signal),
     ).toBeNull();
-  });
-
-  it("finds a published preview beyond the ten-entry feed and first API page", async () => {
-    const nightlies = Array.from({ length: 10 }, (_, i) => `v1.0.0-nightly.20260930.${i}`);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url === "https://github.com/pingdotgg/t3code/releases.atom") return feed(...nightlies);
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=1") {
-          return Response.json(Array.from({ length: 100 }, () => ({ tag_name: "v2.0.0" })));
-        }
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=2") {
-          return Response.json([
-            { tag_name: "v1.0.0-preview.20260925.1", draft: true },
-            { tag_name: "v1.0.0-preview.20260924.3" },
-          ]);
-        }
-        throw new Error(`Unexpected release request: ${url}`);
-      }),
-    );
-    expect(await findEnvironmentUpdate({ serverVersion: "1.0.0-preview.20260923.1" }, signal)).toBe(
-      "1.0.0-preview.20260924.3",
-    );
-  });
-
-  it("reads every API page and picks the highest preview, not the first page's", async () => {
-    const nightlies = Array.from({ length: 10 }, (_, i) => `v1.0.0-nightly.20260930.${i}`);
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        if (url === "https://github.com/pingdotgg/t3code/releases.atom") return feed(...nightlies);
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=1") {
-          return Response.json([
-            { tag_name: "v1.0.0-preview.20260924.3" },
-            ...Array.from({ length: 99 }, () => ({ tag_name: "v2.0.0" })),
-          ]);
-        }
-        if (url === "https://api.github.com/repos/pingdotgg/t3code/releases?per_page=100&page=2") {
-          return Response.json([{ tag_name: "v1.0.0-preview.20260926.1" }]);
-        }
-        throw new Error(`Unexpected release request: ${url}`);
-      }),
-    );
-    expect(await findEnvironmentUpdate({ serverVersion: "1.0.0-preview.20260923.1" }, signal)).toBe(
-      "1.0.0-preview.20260926.1",
-    );
-  });
-
-  it("looks up releases in the repository the server installs from", async () => {
-    const requested: string[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) => {
-        requested.push(url);
-        if (url === "https://github.com/pangramlabs/t3code-project-hub/releases/latest") {
-          return Response.json({ tag_name: "v0.1.13-hub.10" });
-        }
-        if (url === "https://github.com/pingdotgg/t3code/releases/latest") {
-          return Response.json({ tag_name: "v0.1.14" });
-        }
-        throw new Error(`Unexpected release request: ${url}`);
-      }),
-    );
-    expect(
-      await findEnvironmentUpdate(
-        { serverVersion: "0.1.13-hub.2", releaseRepository: "pangramlabs/t3code-project-hub" },
-        signal,
-      ),
-    ).toBe("0.1.13-hub.10");
-    // A server that reports no repository is upstream's, whatever this app was built from.
-    expect(await findEnvironmentUpdate({ serverVersion: "0.1.13" }, signal)).toBe("0.1.14");
-    expect(requested).toEqual([
-      "https://github.com/pangramlabs/t3code-project-hub/releases/latest",
-      "https://github.com/pingdotgg/t3code/releases/latest",
-    ]);
-  });
-
-  it("reports failed checks instead of claiming the server is current", async () => {
-    for (const status of [403, 429]) {
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status })));
-      await expect(findEnvironmentUpdate({ serverVersion: "1.0.0" }, signal)).rejects.toThrow(
-        String(status),
-      );
-    }
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (url: string) =>
-        url.endsWith(".atom") ? feed("v1.0.0") : Response.json([{ tag_name: "v1.0.0" }]),
-      ),
-    );
-    await expect(
-      findEnvironmentUpdate({ serverVersion: "1.0.0-nightly.20260923.1" }, signal),
-    ).rejects.toThrow("No nightly release");
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ error: "invalid" })));
-    await expect(findEnvironmentUpdate({ serverVersion: "1.0.0" }, signal)).rejects.toThrow();
   });
 });

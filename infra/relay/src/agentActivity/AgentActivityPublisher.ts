@@ -50,8 +50,27 @@ export type AgentActivityPublishError =
   | AgentActivityRows.AgentActivityRowDeletePersistenceError
   | AgentActivityRows.AgentActivityRowListPersistenceError
   | EnvironmentLinks.EnvironmentLinkUserListPersistenceError
+  | LiveActivities.LiveActivityEnvironmentTargetListPersistenceError
   | LiveActivities.LiveActivityTargetListPersistenceError
   | ApnsDeliveries.ApnsDeliveryError;
+
+// Per environment. Normal hosts stay under ~50 publishes a minute (p99); this sheds retry storms
+// before they reach Postgres. Hosts retry rejected publishes with backoff, so state still converges.
+export const AGENT_ACTIVITY_PUBLISH_RATE_LIMIT = { limit: 120, periodSeconds: 60 } as const;
+
+export class AgentActivityPublishRateLimiter extends Context.Service<
+  AgentActivityPublishRateLimiter,
+  { readonly allow: (environmentId: string) => Effect.Effect<boolean> }
+>()("t3code-relay/agentActivity/AgentActivityPublisher/AgentActivityPublishRateLimiter") {}
+
+export class AgentActivityPublishRateLimited extends Schema.TaggedError<AgentActivityPublishRateLimited>()(
+  "AgentActivityPublishRateLimited",
+  {},
+) {
+  override get message(): string {
+    return "Too many agent activity publishes for this environment";
+  }
+}
 
 export class AgentActivityPublisher extends Context.Service<
   AgentActivityPublisher,
@@ -143,12 +162,13 @@ const make = Effect.gen(function* () {
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
     readonly environmentId: string;
+    readonly targets: ReadonlyArray<LiveActivities.TargetRow>;
     readonly state: RelayAgentActivityState | null;
     readonly queuedAttentionAlerts: AgentActivityRows.QueuedAttentionAlertsByRecipient;
     readonly newlyQueuedAttentionAlerts: Record<string, AgentActivityRows.QueuedAttentionAlert>;
     readonly nowMs: number;
   }) {
-    const targets = yield* liveActivities.listTargets({ userId: input.deliveryUser.userId });
+    const { targets } = input;
     // Only iOS targets with a running Live Activity read the aggregate, and few users have one,
     // so skip the per-user activity query otherwise.
     const liveActivityAggregate =
@@ -367,13 +387,19 @@ const make = Effect.gen(function* () {
               ),
       );
 
+      const allowedUserIds = new Set(deliveryUsers.map((deliveryUser) => deliveryUser.userId));
+      const deliveryTargets = (yield* liveActivities.listDeliveryTargetsForEnvironment({
+        environmentId: input.environmentId,
+        environmentPublicKey: input.environmentPublicKey,
+      })).filter(({ deliveryUser }) => allowedUserIds.has(deliveryUser.userId));
       const now = yield* DateTime.now;
       const deliveriesByUser = yield* Effect.forEach(
-        deliveryUsers,
-        (deliveryUser) =>
+        deliveryTargets,
+        ({ deliveryUser, targets }) =>
           publishForDeliveryUser({
             deliveryUser,
             environmentId: input.environmentId,
+            targets,
             state: input.state,
             queuedAttentionAlerts,
             newlyQueuedAttentionAlerts,

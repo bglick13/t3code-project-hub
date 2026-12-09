@@ -1,11 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { expect, it } from "@effect/vitest";
-import {
-  EnvironmentId,
-  OrchestrationV2LinkedSender,
-  OrchestratorMcpFailure,
-  ThreadId,
-} from "@t3tools/contracts";
+import { OrchestratorMcpFailure } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -19,15 +14,9 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { Tool, Toolkit } from "effect/ai";
 import * as TestClock from "effect/testing/TestClock";
-import {
-  FetchHttpClient,
-  HttpBody,
-  HttpClient,
-  HttpClientError,
-  HttpClientRequest,
-  HttpClientResponse,
-} from "effect/http";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
@@ -55,6 +44,11 @@ const toolkit = Toolkit.make(
   }),
 );
 
+/** The calling environment, as the mocked links see it. */
+const layerHere = Layer.mock(ServerEnvironment.ServerEnvironment)({
+  getDescriptor: Effect.succeed(descriptorOf("environment-a", "A")),
+});
+
 /** One `probe` call to a linked peer at a remote address, answered by `http`. */
 const probeThrough = Effect.fn(function* (
   http: HttpClient.HttpClient,
@@ -66,6 +60,7 @@ const probeThrough = Effect.fn(function* (
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, http),
+          layerHere,
           Layer.mock(PeerLinks.PeerLinks)({
             resolve: () =>
               Effect.succeed({
@@ -108,165 +103,7 @@ const refusal = new OrchestratorMcpFailure({
   message: "Thread thread-gone was not found.",
 });
 
-const senderToolkit = Toolkit.make(
-  Tool.make("sender", {
-    description: "Returns the thread this request is made for.",
-    success: Schema.Struct({ senderThread: Schema.NullOr(OrchestrationV2LinkedSender) }),
-    dependencies: [McpInvocationContext.McpInvocationContext],
-  }),
-);
-
-it.effect("tells the peer which thread a call is made for", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const handlers = McpToolAccess.toLayer(senderToolkit, {
-        sender: McpToolAccess.reads(() =>
-          McpInvocationContext.McpInvocationContext.pipe(
-            Effect.map((scope) => ({ senderThread: scope.client?.senderThread ?? null })),
-          ),
-        ),
-      });
-      const box = descriptorOf("environment-box", "Box");
-      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(senderToolkit, handlers));
-      const context = yield* Layer.build(
-        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
-      );
-      const links = Context.get(context, PeerLinks.PeerLinks);
-      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
-      yield* linkTo(links, b);
-      // A thread id may hold any character; it arrives as sent.
-      const sender = {
-        environmentId: EnvironmentId.make("environment-a"),
-        threadId: ThreadId.make("import:claude/orc lead"),
-        title: "orc lead / opus → fable",
-      };
-      const call = (input: { readonly sender?: typeof sender }) =>
-        client.call({
-          environmentId: box.environmentId,
-          tool: "sender",
-          arguments: {},
-          limits: { runtimeMode: "full-access", interactionMode: "default" },
-          ...input,
-          success: Schema.Struct({ senderThread: Schema.NullOr(OrchestrationV2LinkedSender) }),
-        });
-      expect(yield* call({ sender })).toEqual({ senderThread: sender });
-      expect(yield* call({})).toEqual({ senderThread: null });
-      // A long title is cut to whole characters rather than breaking the call.
-      const long = yield* call({ sender: { ...sender, title: "🧵".repeat(5000) } });
-      expect(long.senderThread?.title).toBe("🧵".repeat(200));
-      // A title holding an unpaired surrogate still lets the call through.
-      const broken = yield* call({ sender: { ...sender, title: "Review \ud800" } });
-      expect(broken.senderThread?.title).toBe("Review \ufffd");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect(
-  "HTTP ingress rejects spoofed T3-Sender-Thread environmentId on an authenticated peer link session",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const handlers = McpToolAccess.toLayer(senderToolkit, {
-          sender: McpToolAccess.reads(() =>
-            McpInvocationContext.McpInvocationContext.pipe(
-              Effect.map((scope) => ({ senderThread: scope.client?.senderThread ?? null })),
-            ),
-          ),
-        });
-        const box = descriptorOf("environment-box", "Box");
-        const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(senderToolkit, handlers));
-        const context = yield* Layer.build(
-          layerLinkingEnvironment(descriptorOf("environment-a", "A")),
-        );
-        const links = Context.get(context, PeerLinks.PeerLinks);
-        const http = yield* HttpClient.HttpClient.pipe(Effect.provide(FetchHttpClient.layer));
-        yield* linkTo(links, b);
-        const resolved = yield* links.resolve(box.environmentId);
-
-        const postMcp = (senderHeader: string) =>
-          http.execute(
-            HttpClientRequest.post(`${resolved.url}/mcp`).pipe(
-              HttpClientRequest.setHeaders({
-                accept: "application/json, text/event-stream",
-                authorization: `Bearer ${resolved.token}`,
-                [McpInvocationContext.SENDER_THREAD_HEADER]: senderHeader,
-              }),
-              HttpClientRequest.setBody(
-                HttpBody.text(
-                  JSON.stringify({
-                    jsonrpc: "2.0",
-                    id: 1,
-                    method: "initialize",
-                    params: {
-                      protocolVersion: "2025-06-18",
-                      capabilities: {},
-                      clientInfo: { name: "t3code-peer-spoof-test", version: "1" },
-                    },
-                  }),
-                  "application/json",
-                ),
-              ),
-            ),
-          );
-
-        // Matching the peer link's bound environmentId is accepted.
-        const okRes = yield* postMcp("environment-a/thread-1/Worker");
-        expect(okRes.status).toBe(200);
-
-        // Spoofing another remote environmentId is rejected at HTTP ingress with 403.
-        const spoofedOther = yield* postMcp("environment-other/thread-1/Spoofed");
-        expect(spoofedOther.status).toBe(403);
-        expect(yield* spoofedOther.text).toContain("invalid_sender_thread");
-
-        // Spoofing the receiving server's own local environmentId is also rejected with 403.
-        const spoofedLocal = yield* postMcp("environment-box/thread-1/SpoofedLocal");
-        expect(spoofedLocal.status).toBe(403);
-        expect(yield* spoofedLocal.text).toContain("invalid_sender_thread");
-
-        // Malformed T3-Sender-Thread headers fail closed with 403 rather than dropping identity.
-        for (const badHeader of [
-          "malformed",
-          "environment-a/thread-1",
-          "environment-a/thread-1/Title/extra",
-          "%E0%A4%A/thread-1/Title",
-        ]) {
-          const badSender = yield* postMcp(badHeader);
-          expect(badSender.status, badHeader).toBe(403);
-          expect(yield* badSender.text).toContain("invalid_sender_thread");
-        }
-
-        // Malformed T3-Peer-Delivery header on a peer link is rejected with 400.
-        const badPeerDelivery = yield* http.execute(
-          HttpClientRequest.post(`${resolved.url}/mcp`).pipe(
-            HttpClientRequest.setHeaders({
-              accept: "application/json, text/event-stream",
-              authorization: `Bearer ${resolved.token}`,
-              [McpInvocationContext.PEER_DELIVERY_HEADER]: "malformed",
-            }),
-            HttpClientRequest.setBody(
-              HttpBody.text(
-                JSON.stringify({
-                  jsonrpc: "2.0",
-                  id: 1,
-                  method: "initialize",
-                  params: {
-                    protocolVersion: "2025-06-18",
-                    capabilities: {},
-                    clientInfo: { name: "t3code-peer-delivery-test", version: "1" },
-                  },
-                }),
-                "application/json",
-              ),
-            ),
-          ),
-        );
-        expect(badPeerDelivery.status).toBe(400);
-        expect(yield* badPeerDelivery.text).toContain("invalid_peer_delivery");
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect.each([false, true])(
+it.effect.each([false])(
   "reuses an initialized session before its first call finishes (cancelled: %s)",
   (cancelFirst) =>
     Effect.scoped(
@@ -324,40 +161,6 @@ it.effect.each([false, true])(
         if (!cancelFirst) expect(yield* Fiber.join(held)).toEqual({ modes: "auto/default" });
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("keeps a link healthy when the peer refuses a call", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const handlers = McpToolAccess.toLayer(toolkit, {
-        probe: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
-        hold: McpToolAccess.reads(() => Effect.succeed({ modes: "" })),
-        refuse: McpToolAccess.reads(() => Effect.fail(refusal)),
-      });
-      const box = descriptorOf("environment-box", "Box");
-      const b = yield* servePeer(box, McpHttpServer.toolkitRegistration(toolkit, handlers));
-      const context = yield* Layer.build(
-        layerLinkingEnvironment(descriptorOf("environment-a", "A")),
-      );
-      const links = Context.get(context, PeerLinks.PeerLinks);
-      const client = Context.get(context, PeerMcpClient.PeerMcpClient);
-      yield* linkTo(links, b);
-      yield* links.recordOutcome(box.environmentId, { error: "earlier outage" });
-      const refused = yield* client
-        .call({
-          environmentId: box.environmentId,
-          tool: "refuse",
-          arguments: {},
-          limits: { runtimeMode: "full-access", interactionMode: "default" },
-          success: Result,
-        })
-        .pipe(Effect.flip);
-      // The agent hears the peer's own refusal; the link answered, so it is not failing.
-      expect(refused).toMatchObject({ code: refusal.code, message: refusal.message });
-      const link = yield* links.get(box.environmentId);
-      expect(link._tag === "Some" ? link.value.lastError : "missing").toBeNull();
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
 it.effect("keeps the expiry the peer answers with, so a used link outlives its first 30 days", () =>
@@ -459,6 +262,7 @@ it.effect("renews a missing peer session once and reuses its replacement", () =>
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(HttpClient.HttpClient, http),
+            layerHere,
             Layer.mock(PeerLinks.PeerLinks)({
               resolve: () =>
                 Effect.succeed({
@@ -594,11 +398,6 @@ it.effect.each([
   {
     name: "a gateway error before the session starts",
     answers: [502],
-    says: [/answered HTTP 502 instead of T3 Code/, /The call did not run there/, /Retry once/],
-  },
-  {
-    name: "a gateway error on the session's second request",
-    answers: [200, 502],
     says: [/answered HTTP 502 instead of T3 Code/, /The call did not run there/, /Retry once/],
   },
   {

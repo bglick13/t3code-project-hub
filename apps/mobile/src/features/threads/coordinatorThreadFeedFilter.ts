@@ -16,7 +16,7 @@ import {
   LIVE_ACTIVITY_ROW_ID,
   type ThreadFeedEntry,
   type ThreadFeedMessage,
-} from "../../lib/threadActivity";
+} from "@t3tools/client-runtime/work-log/thread-feed";
 import type { CoordinatorBackgroundGroupFeedEntry, ThreadFeedRow } from "./pending-thread-feed";
 
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set();

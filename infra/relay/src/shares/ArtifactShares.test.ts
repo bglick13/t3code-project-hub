@@ -1662,6 +1662,9 @@ describe("ArtifactShares service & URL redaction", () => {
               Effect.succeed(new Map(userIds.map((id) => [id, "allowed" as const]))),
           }),
           Layer.mock(AgentActivityPublisher.AgentActivityPublisher, {}),
+          Layer.succeed(AgentActivityPublisher.AgentActivityPublishRateLimiter, {
+            allow: () => Effect.succeed(true),
+          }),
           Layer.mock(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {}),
           Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
           Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
@@ -2900,6 +2903,9 @@ describe("ArtifactShares service & URL redaction", () => {
               Effect.succeed(new Map(userIds.map((id) => [id, "allowed" as const]))),
           }),
           Layer.mock(AgentActivityPublisher.AgentActivityPublisher, {}),
+          Layer.succeed(AgentActivityPublisher.AgentActivityPublishRateLimiter, {
+            allow: () => Effect.succeed(true),
+          }),
           Layer.mock(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {}),
           Layer.mock(EnvironmentLinks.EnvironmentLinks, {}),
           Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
