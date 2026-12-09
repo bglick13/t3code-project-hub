@@ -137,6 +137,7 @@ describe("ElectronProtocol", () => {
         shell.headers.get("content-security-policy"),
         ARTIFACT_FRAME_HEADERS["Content-Security-Policy"],
       );
+      assert.include(shell.headers.get("content-security-policy") ?? "", "media-src data: blob:");
       const dottedRoute = yield* request("/environment/thread.with.dots", {
         headers: { accept: "text/html" },
       });
@@ -359,6 +360,10 @@ describe("ElectronProtocol", () => {
           assert.include(
             response.headers.get("content-security-policy") ?? "",
             "img-src 'self' t3code-dev: blob: data: http: https:",
+          );
+          assert.include(
+            response.headers.get("content-security-policy") ?? "",
+            "media-src 'self' t3code-dev: blob: data: http: https:",
           );
           assert.include(
             response.headers.get("content-security-policy") ?? "",

@@ -66,14 +66,14 @@ export const ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE = "t3:artifact-intent-re
 export const ARTIFACT_STUDIO_THEME_MESSAGE_TYPE = "t3:artifact-theme" as const;
 
 export const ARTIFACT_STUDIO_HOST_CSP =
-  "default-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
+  "default-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 export const ARTIFACT_STUDIO_CSP =
-  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; webrtc 'block'";
+  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; webrtc 'block'";
 
 export const PLAIN_ARTIFACT_PREVIEW_OUTER_CSP = "frame-ancestors 'none'; object-src 'none'";
 export const STUDIO_ARTIFACT_PREVIEW_OUTER_CSP =
-  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'self' about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-ancestors 'none'; webrtc 'block'";
+  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'self' about:; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'none'; webrtc 'block'";
 
 const PLAIN_HTML_PREVIEW_IFRAME_SANDBOX = "allow-scripts allow-forms allow-popups allow-downloads";
 const STUDIO_HTML_PREVIEW_IFRAME_SANDBOX = "allow-scripts";

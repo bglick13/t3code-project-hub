@@ -2087,4 +2087,143 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       window.removeEventListener("message", onMessage);
     }
   });
+
+  it("allows inline data: and blob: video inside ArtifactStudioFrame while blocking external network media", async () => {
+    resetTestState();
+    const TINY_WEBM_BASE64 =
+      "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHNTbuMU6uEElTDZ1OsggET7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpyrXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMBZUrmvBrgEAAAAAAAA414EBc8WITcqKK7P5+G+cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QF9eEA4ImwgQK6gQKagQISVMNn2HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjAuMTYuMTAwc3OyY8CLY8WITcqKK7P5+G9nyKFFo4dFTkNPREVSRIeUTGF2YzYwLjMxLjEwMiBsaWJ2cHgfQ7Z1p+eBAKOigQAAgBACAJ0BKgIAAgALxwiFhYiFhIg/ggAMDWAA/ua1AA==";
+
+    const htmlMeta = makeArtifactMeta({
+      id: "art-inline-media",
+      slug: "inline-media",
+      title: "Inline Video Artifact",
+      kind: "html",
+    });
+
+    const html = `<!doctype html>
+<html>
+<head></head>
+<body>
+  <img id="data-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACwAAAAAAQABAAACAkQBADs=">
+  <video id="data-vid" controls autoplay loop muted playsinline>
+    <source src="data:video/webm;base64,${TINY_WEBM_BASE64}" type="video/webm">
+  </video>
+  <video id="blob-vid" muted playsinline></video>
+  <script>
+    (function () {
+      var violations = [];
+      window.addEventListener("securitypolicyviolation", function (e) {
+        if (e.effectiveDirective === "media-src" || e.effectiveDirective === "img-src") {
+          violations.push({
+            effectiveDirective: e.effectiveDirective,
+            blockedURI: e.blockedURI,
+          });
+        }
+      });
+      function waitMeta(el) {
+        return new Promise(function (resolve, reject) {
+          if (el.readyState >= 1) return resolve({ width: el.videoWidth, readyState: el.readyState });
+          el.addEventListener("loadedmetadata", function () {
+            resolve({ width: el.videoWidth, readyState: el.readyState });
+          }, { once: true });
+          el.addEventListener("error", function () {
+            reject(new Error("media-error"));
+          }, { once: true });
+        });
+      }
+      function waitImg(el) {
+        return new Promise(function (resolve, reject) {
+          if (el.complete && el.naturalWidth > 0) return resolve(el.naturalWidth);
+          el.addEventListener("load", function () { resolve(el.naturalWidth); }, { once: true });
+          el.addEventListener("error", function () { reject(new Error("img-error")); }, { once: true });
+        });
+      }
+      var raw = atob(${JSON.stringify(TINY_WEBM_BASE64)});
+      var bytes = new Uint8Array(raw.length);
+      for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+      var blobUrl = URL.createObjectURL(new Blob([bytes], { type: "video/webm" }));
+      var blobVid = document.getElementById("blob-vid");
+      blobVid.src = blobUrl;
+
+      Promise.all([
+        waitImg(document.getElementById("data-img")),
+        waitMeta(document.getElementById("data-vid")),
+        waitMeta(blobVid),
+      ]).then(function (results) {
+        var violationsBeforeExternal = violations.slice();
+        var blockedPromise = new Promise(function (resolve) {
+          window.addEventListener("securitypolicyviolation", function onExt(e) {
+            if (e.effectiveDirective === "media-src") {
+              window.removeEventListener("securitypolicyviolation", onExt);
+              resolve({ effectiveDirective: e.effectiveDirective, blockedURI: e.blockedURI });
+            }
+          });
+        });
+        var ext = document.createElement("video");
+        ext.src = "https://example.invalid/evil.mp4";
+        document.body.appendChild(ext);
+        return blockedPromise.then(function (externalViolation) {
+          window.parent.parent.postMessage({
+            type: "test:studio-media-report",
+            imgWidth: results[0],
+            dataVideo: results[1],
+            blobVideo: results[2],
+            violationsBeforeExternal: violationsBeforeExternal,
+            externalViolation: externalViolation,
+          }, "*");
+        });
+      }, function (err) {
+        window.parent.parent.postMessage({
+          type: "test:studio-media-report",
+          error: String(err && err.message || err),
+          violations: violations,
+        }, "*");
+      });
+    })();
+  </script>
+</body>
+</html>`;
+
+    let report: Record<string, unknown> | null = null;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test:studio-media-report") {
+        report = event.data as Record<string, unknown>;
+      }
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      await using _screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ revision: 1, artifacts: [htmlMeta] })}
+          loaded={makeLoadedContent(htmlMeta, html, 1)}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(report).not.toBeNull();
+      });
+
+      expect(report).toMatchObject({
+        imgWidth: 1,
+        dataVideo: { width: 2 },
+        blobVideo: { width: 2 },
+        violationsBeforeExternal: [],
+        externalViolation: {
+          effectiveDirective: "media-src",
+          blockedURI: "https://example.invalid/evil.mp4",
+        },
+      });
+      expect(
+        (report!.dataVideo as { readonly readyState: number }).readyState,
+      ).toBeGreaterThanOrEqual(1);
+      expect(
+        (report!.blobVideo as { readonly readyState: number }).readyState,
+      ).toBeGreaterThanOrEqual(1);
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+  });
 });

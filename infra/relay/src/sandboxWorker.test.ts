@@ -26,6 +26,10 @@ describe("Artifact Sandbox Worker", () => {
 
     const csp = response.headers.get("Content-Security-Policy") ?? "";
     expect(csp).toContain("default-src 'none'");
+    expect(csp).toContain("img-src data: blob:");
+    expect(csp).toContain("font-src data:");
+    expect(csp).toContain("media-src data: blob:");
+    expect(csp).not.toMatch(/\bmedia-src[^;]*(https?:|\*)/i);
     expect(csp).toContain("connect-src 'none'");
     expect(csp).toContain("frame-src 'none'");
     expect(csp).toContain("object-src 'none'");

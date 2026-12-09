@@ -8,7 +8,7 @@ export const ARTIFACT_FRAME_PATH = "/artifact-frame.html";
 // The shell's own inline script plus what artifacts may load. `sandbox` keeps the shell
 // opaque-origin even when something opens it top-level or without the iframe attribute.
 const ARTIFACT_FRAME_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
 /**
  * `Connection-Allowlist: ()` (Chromium 152+) denies every connection, WebRTC ICE included, and
@@ -40,7 +40,7 @@ export function buildSharedArtifactSandboxHeaders(
   const ancestors = allowedFrameAncestors.length > 0 ? allowedFrameAncestors.join(" ") : "'none'";
   return {
     "Content-Type": "text/html; charset=utf-8",
-    "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors ${ancestors}`,
+    "Content-Security-Policy": `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; sandbox allow-scripts; frame-ancestors ${ancestors}`,
     "Connection-Allowlist": "()",
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",

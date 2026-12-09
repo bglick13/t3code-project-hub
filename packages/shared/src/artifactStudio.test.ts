@@ -2,12 +2,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   ARTIFACT_STUDIO_CSP,
+  ARTIFACT_STUDIO_HOST_CSP,
   buildArtifactBrowserPreviewViewerHtml,
   buildStandaloneArtifactStudioSrcDoc,
   isArtifactStudioHtml,
   PLAIN_ARTIFACT_PREVIEW_OUTER_CSP,
   PROJECT_HUB_ARTIFACT_PREVIEW_ROUTE_PREFIX,
   resolveArtifactBrowserPreviewUrl,
+  STUDIO_ARTIFACT_PREVIEW_OUTER_CSP,
 } from "./artifactStudio.ts";
 
 describe("resolveArtifactBrowserPreviewUrl", () => {
@@ -225,5 +227,29 @@ describe("isArtifactStudioHtml and buildStandaloneArtifactStudioSrcDoc", () => {
     expect(viewer).toContain(
       `<iframe id="t3-artifact-frame" sandbox="allow-scripts allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" title="Plain Doc" src="data:text/html;charset=utf-8,${encodeURIComponent(html)}"></iframe>`,
     );
+  });
+
+  it("allows strictly data: and blob: media in Studio CSP policies with zero network egress", () => {
+    for (const csp of [
+      ARTIFACT_STUDIO_CSP,
+      ARTIFACT_STUDIO_HOST_CSP,
+      STUDIO_ARTIFACT_PREVIEW_OUTER_CSP,
+    ]) {
+      const mediaDirective = csp
+        .split(";")
+        .map((segment) => segment.trim())
+        .find((segment) => segment.startsWith("media-src "));
+      expect(mediaDirective).toBe("media-src data: blob:");
+      expect(csp).toContain("img-src data: blob:");
+      expect(csp).toContain("font-src data:");
+      expect(csp).toContain("default-src 'none'");
+      expect(csp).toContain("connect-src 'none'");
+      expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain("base-uri 'none'");
+      expect(csp).toContain("form-action 'none'");
+      expect(csp).not.toMatch(/\bmedia-src[^;]*(https?:|\*)/i);
+    }
+    expect(ARTIFACT_STUDIO_CSP).toContain("webrtc 'block'");
+    expect(STUDIO_ARTIFACT_PREVIEW_OUTER_CSP).toContain("webrtc 'block'");
   });
 });

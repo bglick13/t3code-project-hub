@@ -174,6 +174,8 @@ describe("artifactStudioBridge", () => {
     expect(ARTIFACT_STUDIO_CSP).toContain("connect-src 'none'");
     expect(ARTIFACT_STUDIO_CSP).toContain("object-src 'none'");
     expect(ARTIFACT_STUDIO_CSP).toContain("frame-src 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("media-src data: blob:");
+    expect(ARTIFACT_STUDIO_CSP).not.toMatch(/\bmedia-src[^;]*(https?:|\*)/i);
     expect(ARTIFACT_STUDIO_CSP).toContain("webrtc 'block'");
   });
 
@@ -618,6 +620,10 @@ describe("artifactStudioBridge", () => {
     expect(ARTIFACT_STUDIO_HOST_CSP).toContain("base-uri 'none'");
     expect(ARTIFACT_STUDIO_HOST_CSP).toContain("form-action 'none'");
     expect(ARTIFACT_STUDIO_HOST_CSP).toContain("object-src 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("img-src data: blob:");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("font-src data:");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("media-src data: blob:");
+    expect(ARTIFACT_STUDIO_HOST_CSP).not.toMatch(/\bmedia-src[^;]*(https?:|\*)/i);
     // Only the outer wrapper's single inline script closing tag may exist.
     expect(hostSrcDoc.match(/<\/script>/gi)?.length).toBe(1);
 

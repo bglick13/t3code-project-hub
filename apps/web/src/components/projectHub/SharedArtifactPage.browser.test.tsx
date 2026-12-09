@@ -3,7 +3,10 @@ import type {
   RelayPublicShareCommentsListResponse,
   RelayPublicShareViewResponse,
 } from "@t3tools/contracts/relay";
-import { buildSharedArtifactSandboxFrameHtml } from "@t3tools/shared/artifactFrame";
+import {
+  buildSharedArtifactSandboxFrameHtml,
+  buildSharedArtifactSandboxHeaders,
+} from "@t3tools/shared/artifactFrame";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -231,6 +234,159 @@ it("completes the real opaque-origin MessagePort handshake and mounts HTML insid
     });
   } finally {
     window.removeEventListener("message", onMounted);
+    URL.revokeObjectURL(sandboxBlobUrl);
+  }
+});
+
+it("allows inline data: and blob: video in shared HTML sandbox CSP while blocking external network media", async () => {
+  // 2x2 single-frame VP8 WebM video fixture.
+  const TINY_WEBM_BASE64 =
+    "GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwH/////////EU2bdKtNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHNTbuMU6uEElTDZ1OsggET7AEAAAAAAABoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmpyrXsYMPQkBNgI1MYXZmNjAuMTYuMTAwV0GNTGF2ZjYwLjE2LjEwMBZUrmvBrgEAAAAAAAA414EBc8WITcqKK7P5+G+cgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QF9eEA4ImwgQK6gQKagQISVMNn2HNzoGPAgGfImkWjh0VOQ09ERVJEh41MYXZmNjAuMTYuMTAwc3OyY8CLY8WITcqKK7P5+G9nyKFFo4dFTkNPREVSRIeUTGF2YzYwLjMxLjEwMiBsaWJ2cHgfQ7Z1p+eBAKOigQAAgBACAJ0BKgIAAgALxwiFhYiFhIg/ggAMDWAA/ua1AA==";
+
+  // Enforce the exact fetch/resource directives from buildSharedArtifactSandboxHeaders via <meta>
+  // (frame-ancestors and sandbox are header-only directives; <iframe sandbox="allow-scripts"> enforces sandbox).
+  const rawCsp =
+    buildSharedArtifactSandboxHeaders([window.location.origin])["Content-Security-Policy"] ?? "";
+  expect(rawCsp).toContain("media-src data: blob:");
+  const metaCsp = rawCsp
+    .split(";")
+    .map((segment) => segment.trim())
+    .filter(
+      (segment) =>
+        segment.length > 0 &&
+        !segment.startsWith("frame-ancestors") &&
+        !segment.startsWith("sandbox"),
+    )
+    .join("; ");
+
+  const sandboxHtml = buildSharedArtifactSandboxFrameHtml([window.location.origin]);
+  const sandboxBlobUrl = URL.createObjectURL(new Blob([sandboxHtml], { type: "text/html" }));
+
+  let report: Record<string, unknown> | null = null;
+  const onMessage = (event: MessageEvent) => {
+    if (event.data?.type === "test:shared-media-report") {
+      report = event.data as Record<string, unknown>;
+    }
+  };
+  window.addEventListener("message", onMessage);
+
+  const artifactHtml = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="${metaCsp}">
+  </head>
+  <body>
+    <video id="data-vid" controls autoplay loop muted playsinline>
+      <source src="data:video/webm;base64,${TINY_WEBM_BASE64}" type="video/webm">
+    </video>
+    <video id="blob-vid" muted playsinline></video>
+    <script>
+      (function () {
+        var violations = [];
+        window.addEventListener("securitypolicyviolation", function (e) {
+          violations.push({
+            effectiveDirective: e.effectiveDirective,
+            blockedURI: e.blockedURI,
+          });
+        });
+        function waitMeta(el) {
+          return new Promise(function (resolve, reject) {
+            if (el.readyState >= 1) return resolve({ width: el.videoWidth, readyState: el.readyState });
+            el.addEventListener("loadedmetadata", function () {
+              resolve({ width: el.videoWidth, readyState: el.readyState });
+            }, { once: true });
+            el.addEventListener("error", function () {
+              reject(new Error("media-error"));
+            }, { once: true });
+          });
+        }
+        var raw = atob(${JSON.stringify(TINY_WEBM_BASE64)});
+        var bytes = new Uint8Array(raw.length);
+        for (var i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        var blobUrl = URL.createObjectURL(new Blob([bytes], { type: "video/webm" }));
+        var blobVid = document.getElementById("blob-vid");
+        blobVid.src = blobUrl;
+
+        Promise.all([
+          waitMeta(document.getElementById("data-vid")),
+          waitMeta(blobVid),
+        ]).then(function (results) {
+          var violationsBeforeExternal = violations.slice();
+          var blockedPromise = new Promise(function (resolve) {
+            window.addEventListener("securitypolicyviolation", function onExt(e) {
+              if (e.effectiveDirective === "media-src") {
+                window.removeEventListener("securitypolicyviolation", onExt);
+                resolve({ effectiveDirective: e.effectiveDirective, blockedURI: e.blockedURI });
+              }
+            });
+          });
+          var ext = document.createElement("video");
+          ext.src = "https://example.invalid/evil.mp4";
+          document.body.appendChild(ext);
+          return blockedPromise.then(function (externalViolation) {
+            window.parent.postMessage({
+              type: "test:shared-media-report",
+              dataVideo: results[0],
+              blobVideo: results[1],
+              violationsBeforeExternal: violationsBeforeExternal,
+              externalViolation: externalViolation,
+            }, "*");
+          });
+        });
+      })();
+    </script>
+  </body>
+</html>`;
+
+  const fetchImpl = vi.fn(
+    async () =>
+      new Response(
+        JSON.stringify(
+          makeShare({
+            kind: "html",
+            mimeType: "text/html",
+            title: "Shared Video Artifact",
+            content: artifactHtml,
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+  );
+
+  try {
+    await using screen = await render(
+      <SharedArtifactPageContent
+        shareToken="tok-html-video"
+        auth={makeAuth()}
+        relayUrl={RELAY_URL}
+        sandboxFrameUrl={sandboxBlobUrl}
+        fetchImpl={fetchImpl}
+      />,
+    );
+
+    await expect.element(screen.getByText("Shared Video Artifact")).toBeVisible();
+    await vi.waitFor(() => {
+      expect(report).not.toBeNull();
+    });
+
+    expect(report).toMatchObject({
+      dataVideo: { width: 2 },
+      blobVideo: { width: 2 },
+      violationsBeforeExternal: [],
+      externalViolation: {
+        effectiveDirective: "media-src",
+        blockedURI: "https://example.invalid/evil.mp4",
+      },
+    });
+    expect(
+      (report!.dataVideo as { readonly readyState: number }).readyState,
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      (report!.blobVideo as { readonly readyState: number }).readyState,
+    ).toBeGreaterThanOrEqual(1);
+  } finally {
+    window.removeEventListener("message", onMessage);
     URL.revokeObjectURL(sandboxBlobUrl);
   }
 });

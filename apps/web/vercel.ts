@@ -27,7 +27,7 @@ function channelCookie(channel: "latest" | "nightly"): string {
 // Vercel compiles this file on its own, so it does not import workspace source.
 export const ARTIFACT_FRAME_ROUTE_HEADERS = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
   "Connection-Allowlist": "()",
 };
 
