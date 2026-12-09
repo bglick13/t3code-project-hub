@@ -561,6 +561,57 @@ class AgentNotificationsTest : AgentNotificationsFixture() {
   }
 
   @Test
+  fun singleRowNotificationUsesPriorityDetailInCollapsedTextAndOrdersWaitingChildrenFirst() {
+    lifecycle.currentState = Lifecycle.State.RESUMED
+    // Summary takes priority over non-waiting children in both collapsed and expanded single-row text.
+    AgentNotifications.receive(
+      context,
+      update("single-summary", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_summary_0" to "Reviewing worker PRs",
+        "activity_children_active_0" to "2",
+        "activity_children_waiting_0" to "0",
+        "activity_children_titles_0" to "Worker A\tWorker B",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val summaryCard = manager.activeNotifications.single().notification
+    assertEquals(
+      "Reviewing worker PRs",
+      summaryCard.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+    )
+    assertEquals(
+      "Working Project\nReviewing worker PRs\n2 agents working · Worker A, Worker B",
+      summaryCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+
+    // Waiting children take priority over summary in both collapsed and expanded single-row text.
+    AgentNotifications.receive(
+      context,
+      update("single-waiting", true) + mapOf(
+        "activity_line_0" to "Working\tCoordinator · Project\tProject",
+        "activity_summary_0" to "Reviewing worker PRs",
+        "activity_children_active_0" to "2",
+        "activity_children_waiting_0" to "1",
+        "activity_children_titles_0" to "Worker A\tWorker B",
+        "activity_phase" to "running",
+        "activity_active_count" to "1",
+      )
+    )
+    val waitingCard = manager.activeNotifications.single().notification
+    val waitingLine = "2 agents · 1 waiting · Worker A, Worker B"
+    assertEquals(
+      waitingLine,
+      waitingCard.extras.getCharSequence(Notification.EXTRA_TEXT).toString()
+    )
+    assertEquals(
+      "Working Project\n$waitingLine\nReviewing worker PRs",
+      waitingCard.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString()
+    )
+  }
+
+  @Test
   @Config(qualifiers = "de")
   fun childrenSummaryFormatsLocalizedGermanResources() {
     lifecycle.currentState = Lifecycle.State.RESUMED

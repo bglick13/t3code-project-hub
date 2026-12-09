@@ -310,4 +310,86 @@ describe("CoordinatorAwarenessPublisher rich summaries", () => {
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "scrubs credential-bearing Outbox titles while preserving 1-tap choice actions for safe headlines",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const harness = yield* makeHarness("outbox-headline-scrub");
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+            const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+            const publisher = yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher;
+
+            yield* hub.enable({ projectId: PROJECT_ID, createCoordinatorThread: false });
+            yield* config.updateExisting({
+              projectId: PROJECT_ID,
+              coordinatorThreadId: COORDINATOR,
+            });
+
+            // Safe choice headline retains 1-tap actions unchanged.
+            const safeChoice = yield* outbox.publish({
+              projectId: PROJECT_ID,
+              level: "attention",
+              title: "Deploy release .33 now?",
+              body: "All checks are green.",
+              options: [
+                { id: "yes", label: "Deploy now" },
+                { id: "no", label: "Hold" },
+              ],
+              nowIso: NOW,
+            });
+            yield* publisher.reconcile;
+            const safeState = harness.published.at(-1);
+            assert.equal(safeState?.phase, "waiting_for_input");
+            assert.equal(safeState?.headline, "Deploy release .33 now?");
+            assert.deepEqual(safeState?.actions, [
+              { id: "yes", label: "Deploy now" },
+              { id: "no", label: "Hold" },
+            ]);
+            assert.equal(safeState?.actionTarget?.outboxId, safeChoice.id);
+
+            // Clear episode before publishing credential-bearing headline.
+            yield* outbox.markRead(PROJECT_ID, safeChoice.id);
+            yield* publisher.reconcile;
+
+            const leakyNotice = yield* outbox.publish({
+              projectId: PROJECT_ID,
+              level: "attention",
+              title:
+                "Token ghp_abcdefghijklmnopqrstuvwxyz123456 expired on /pair#token=abcdef123456",
+              body: "Rotate in settings.",
+              nowIso: NOW,
+            });
+            yield* publisher.reconcile;
+            const scrubbedAttention = harness.published.at(-1);
+            assert.equal(
+              scrubbedAttention?.headline,
+              "Token [redacted] expired on /pair#token=[redacted]",
+            );
+            assert.notInclude(scrubbedAttention?.headline ?? "", "ghp_");
+            assert.notInclude(scrubbedAttention?.headline ?? "", "abcdef123456");
+
+            yield* outbox.markRead(PROJECT_ID, leakyNotice.id);
+            yield* publisher.reconcile;
+
+            yield* outbox.publish({
+              projectId: PROJECT_ID,
+              level: "urgent",
+              title: "Coordinator failed with Bearer secret12345678",
+              body: "Internal failure",
+              dedupeKey: `${COORDINATOR_FAILURE_ALERT.dedupeKeyPrefix}2`,
+              nowIso: NOW,
+            });
+            yield* publisher.reconcile;
+            const scrubbedFailure = harness.published.at(-1);
+            assert.equal(scrubbedFailure?.phase, "failed");
+            assert.equal(scrubbedFailure?.headline, "Coordinator failed with Bearer [redacted]");
+            assert.notInclude(scrubbedFailure?.headline ?? "", "secret12345678");
+          }).pipe(Effect.provide(harness.layer));
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

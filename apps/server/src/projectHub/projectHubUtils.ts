@@ -406,6 +406,6 @@ export const scrubInlineSecrets = (value: string): string =>
       "[redacted]",
     )
     .replaceAll(
-      /\b(token|secret|password|passwd|api_?key|authorization)=([^\s&"']+)/gi,
+      /\b(token|secret|password|passwd|api_?key|authorization)=([^\s&"'`]+)/gi,
       "$1=[redacted]",
     );

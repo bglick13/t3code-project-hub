@@ -6,6 +6,8 @@ import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import { scrubInlineSecrets } from "./projectHubUtils.ts";
+
 const DEFAULT_MAX_THREAD_NOTIFICATION_SUMMARIES = 500;
 const CHANGE_PUBSUB_CAPACITY = 64;
 const MIN_STANDALONE_PARAGRAPH_LENGTH = 24;
@@ -26,15 +28,10 @@ const GENERIC_SECTION_HEADINGS = new Set([
   "notes",
 ]);
 
-const SECRET_PATTERNS: ReadonlyArray<RegExp> = [
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
-  /\bBearer\s+[A-Za-z0-9._~+/=-]{12,}\b/gi,
-  /\bsk-(?:proj-|ant-[A-Za-z0-9-]+-)?[A-Za-z0-9_-]{16,}\b/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{16,}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-];
+const JWT_SECRET_PATTERN = /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+
+const REDACTED_TOKEN_PATTERN =
+  /(?:\b(?:Bearer\s+|(?:token|secret|password|passwd|api_?key|authorization)=))?\[redacted(?:-[a-z0-9-]+)?\]/gi;
 
 function stripControlCharacters(value: string): string {
   let result = "";
@@ -59,7 +56,18 @@ function clipSingleLine(text: string, maxLength: number): string {
   );
 }
 
-/** Normalizes an explicit notification summary to a single trimmed line within the relay cap. */
+export function scrubNotificationSecrets(text: string): string {
+  return scrubInlineSecrets(text).replaceAll(JWT_SECRET_PATTERN, "[redacted]");
+}
+
+function hasMeaningfulNonRedactedText(text: string): boolean {
+  const withoutRedactions = text
+    .replaceAll(REDACTED_TOKEN_PATTERN, "")
+    .replace(/[\p{P}\p{S}\s]+/gu, "");
+  return withoutRedactions.length > 0;
+}
+
+/** Normalizes an explicit notification summary to a single scrubbed, trimmed line within the relay cap. */
 export function normalizeNotificationSummary(
   value: string,
   maxLength: number = MAX_RELAY_SUMMARY_TEXT_LENGTH,
@@ -68,15 +76,11 @@ export function normalizeNotificationSummary(
   if (collapsed.length === 0) {
     return null;
   }
-  return clipSingleLine(collapsed, maxLength);
-}
-
-function scrubNotificationSecrets(text: string): string {
-  let scrubbed = text;
-  for (const pattern of SECRET_PATTERNS) {
-    scrubbed = scrubbed.replace(pattern, "[redacted]");
+  const scrubbed = scrubNotificationSecrets(collapsed).replace(/\s+/g, " ").trim();
+  if (scrubbed.length === 0 || !hasMeaningfulNonRedactedText(scrubbed)) {
+    return null;
   }
-  return scrubbed;
+  return clipSingleLine(scrubbed, maxLength);
 }
 
 function stripFencedCodeBlocks(raw: string): string {
@@ -136,11 +140,6 @@ function cleanMarkdownLine(
   return { text: line, heading };
 }
 
-function hasMeaningfulNonRedactedText(text: string): boolean {
-  const withoutRedactions = text.replace(/\[redacted\]/gi, "").replace(/[\p{P}\p{S}\s]+/gu, "");
-  return withoutRedactions.length > 0;
-}
-
 /**
  * Extracts a concise plain-text notification summary from Markdown assistant output or Outbox
  * bodies: strips code fences and Markdown formatting, skips generic heading-only labels, scrubs
@@ -157,7 +156,7 @@ export function extractNotificationSummaryFromText(
 
   const flush = () => {
     if (current.length === 0) return;
-    const joined = current.join(" ").replace(/\s+/g, " ").trim();
+    const joined = scrubNotificationSecrets(current.join(" ").replace(/\s+/g, " ").trim());
     current = [];
     if (joined.length > 0 && hasMeaningfulNonRedactedText(joined)) {
       paragraphs.push(joined);
@@ -184,8 +183,9 @@ export function extractNotificationSummaryFromText(
     }
     if (cleaned.heading) {
       flush();
-      if (hasMeaningfulNonRedactedText(cleaned.text)) {
-        paragraphs.push(cleaned.text);
+      const scrubbedHeading = scrubNotificationSecrets(cleaned.text);
+      if (hasMeaningfulNonRedactedText(scrubbedHeading)) {
+        paragraphs.push(scrubbedHeading);
       }
       continue;
     }
@@ -259,6 +259,8 @@ export const make = Effect.fn("ThreadNotificationSummaryService.make")(function*
       if (entry === undefined || entry.runId !== input.runId) {
         return null;
       }
+      entries.delete(input.threadId);
+      entries.set(input.threadId, entry);
       return entry.summary;
     });
   });

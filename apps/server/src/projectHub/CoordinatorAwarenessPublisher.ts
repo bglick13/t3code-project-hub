@@ -121,10 +121,16 @@ function resolveCoordinatorAwarenessState(input: {
   let detail: string | undefined;
   if (lead?.failure === true) {
     phase = "failed";
-    headline = clipRelayHeadline(lead.title, "Coordinator failed");
+    headline = clipRelayHeadline(
+      ThreadNotificationSummaryService.scrubNotificationSecrets(lead.title),
+      "Coordinator failed",
+    );
   } else if (lead != null) {
     phase = "waiting_for_input";
-    headline = clipRelayHeadline(lead.title, "Coordinator needs you");
+    headline = clipRelayHeadline(
+      ThreadNotificationSummaryService.scrubNotificationSecrets(lead.title),
+      "Coordinator needs you",
+    );
     const bodySummary = ThreadNotificationSummaryService.extractNotificationSummaryFromText(
       lead.body,
     );

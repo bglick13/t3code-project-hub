@@ -871,7 +871,7 @@ export const make = Effect.gen(function* () {
           ...(awarenessThread.latestRunId !== null
             ? { messageRunIds: [awarenessThread.latestRunId] }
             : {}),
-          recentMessageLimit: 3,
+          recentMessageLimit: 1,
         })
         .pipe(
           Effect.catchCauseIf(
@@ -879,23 +879,18 @@ export const make = Effect.gen(function* () {
             () => Effect.succeed(null),
           ),
         );
-      if (records === null) return null;
-      for (let index = records.messages.length - 1; index >= 0; index -= 1) {
-        const message = records.messages[index];
-        if (message === undefined || message.role !== "assistant") continue;
-        const summary = ThreadNotificationSummaryService.extractNotificationSummaryFromText(
-          message.text,
-        );
-        if (summary !== null) return summary;
-      }
-      return null;
+      const message = records?.messages.at(-1);
+      if (message === undefined || message.role !== "assistant") return null;
+      return ThreadNotificationSummaryService.extractNotificationSummaryFromText(message.text);
     });
 
-    const enrichStateWithSummary = Effect.fnUntraced(function* (
+    const enrichWithExplicitSummary = Effect.fnUntraced(function* (
       awarenessThread: Option.Option<AgentAwarenessThread>,
       state: RelayAgentActivityState | null,
     ) {
-      if (state === null || Option.isNone(awarenessThread)) return state;
+      if (state === null || Option.isNone(awarenessThread)) {
+        return { state, hasExplicitSummary: false };
+      }
       const runId =
         state.phase === "completed" || state.phase === "failed"
           ? (awarenessThread.value.latestRunId ?? awarenessThread.value.activeRunId ?? null)
@@ -907,16 +902,33 @@ export const make = Effect.gen(function* () {
           })
         : null;
       if (explicitSummary !== null) {
-        return sanitizeRelayAgentActivityState(
-          { ...state, detail: explicitSummary },
-          { allowFailedDetail: true },
-        );
+        return {
+          state: sanitizeRelayAgentActivityState(
+            { ...state, detail: explicitSummary },
+            { allowFailedDetail: true },
+          ),
+          hasExplicitSummary: true,
+        };
       }
-      if (state.phase === "completed") {
-        const fallbackSummary = yield* readCompletedAssistantSummary(awarenessThread.value);
-        if (fallbackSummary !== null) {
-          return sanitizeRelayAgentActivityState({ ...state, detail: fallbackSummary });
-        }
+      return { state, hasExplicitSummary: false };
+    });
+
+    const enrichWithFallbackSummary = Effect.fnUntraced(function* (
+      awarenessThread: Option.Option<AgentAwarenessThread>,
+      state: RelayAgentActivityState | null,
+      hasExplicitSummary: boolean,
+    ) {
+      if (
+        state === null ||
+        hasExplicitSummary ||
+        state.phase !== "completed" ||
+        Option.isNone(awarenessThread)
+      ) {
+        return state;
+      }
+      const fallbackSummary = yield* readCompletedAssistantSummary(awarenessThread.value);
+      if (fallbackSummary !== null) {
+        return sanitizeRelayAgentActivityState({ ...state, detail: fallbackSummary });
       }
       return state;
     });
@@ -928,9 +940,10 @@ export const make = Effect.gen(function* () {
       pendingSubagentRequest: subagentAwareness.pendingRequest,
       children: subagentAwareness.children,
     });
+    const explicitEnriched = yield* enrichWithExplicitSummary(thread, rawSnapshot.state);
     const snapshot = {
       ...rawSnapshot,
-      state: yield* enrichStateWithSummary(thread, rawSnapshot.state),
+      state: explicitEnriched.state,
     };
     if (released) {
       // The relay still shows the owner's row: live work replaces it, and anything else clears it
@@ -954,7 +967,10 @@ export const make = Effect.gen(function* () {
       );
       return;
     }
-    const publishIdentity = agentAwarenessPublishIdentity(snapshot.state, snapshot.subagentWait);
+    const basePublishIdentity = agentAwarenessPublishIdentity(
+      snapshot.state,
+      snapshot.subagentWait,
+    );
     const publishedStateByThread = yield* Ref.get(publishedStateByThreadRef);
     if (
       (snapshot.state?.phase === "completed" || snapshot.state?.phase === "failed") &&
@@ -963,7 +979,7 @@ export const make = Effect.gen(function* () {
       if (Option.isNone(thread) || !terminalWorkSinceStart(thread.value, startedAt)) return;
     }
     if (
-      publishedStateByThread.get(threadId) === publishIdentity &&
+      publishedStateByThread.get(threadId) === basePublishIdentity &&
       // A held completion settled after an earlier clear still has to alert.
       !(snapshot.state === null && heldCompletions.has(threadId))
     ) {
@@ -1023,8 +1039,14 @@ export const make = Effect.gen(function* () {
             })
           : null;
       if (unsettled?.state?.phase === "completed") {
+        const unsettledExplicit = yield* enrichWithExplicitSummary(thread, unsettled.state);
+        const unsettledBase = unsettledExplicit.state ?? unsettled.state;
         const completion =
-          (yield* enrichStateWithSummary(thread, unsettled.state)) ?? unsettled.state;
+          (yield* enrichWithFallbackSummary(
+            thread,
+            unsettledBase,
+            unsettledExplicit.hasExplicitSummary,
+          )) ?? unsettledBase;
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
@@ -1033,7 +1055,7 @@ export const make = Effect.gen(function* () {
         heldCompletions.delete(threadId);
         publishConfirmDeadlines.set(threadId, nowMs + 5_000);
         yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
-          new Map(publishedStates).set(threadId, agentAwarenessPublishIdentity(completion)),
+          new Map(publishedStates).set(threadId, agentAwarenessPublishIdentity(unsettledBase)),
         );
         yield* schedulePublishConfirm(threadId);
         return;
@@ -1058,12 +1080,17 @@ export const make = Effect.gen(function* () {
 
     const childRequestId = snapshot.subagentWait?.requestId;
     const childAlert = childAlertByThread.get(threadId);
+    const enrichedState = yield* enrichWithFallbackSummary(
+      thread,
+      snapshot.state,
+      explicitEnriched.hasExplicitSummary,
+    );
     const state =
-      snapshot.state !== null &&
+      enrichedState !== null &&
       childRequestId !== undefined &&
       childAlert?.requestId === childRequestId
-        ? { ...snapshot.state, updatedAt: childAlert.updatedAt }
-        : snapshot.state;
+        ? { ...enrichedState, updatedAt: childAlert.updatedAt }
+        : enrichedState;
     yield* publishState({
       projectId: snapshot.projectId,
       state,
@@ -1075,7 +1102,7 @@ export const make = Effect.gen(function* () {
     publishConfirmDeadlines.delete(threadId);
     heldCompletions.delete(threadId);
     yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
-      new Map(publishedStates).set(threadId, publishIdentity),
+      new Map(publishedStates).set(threadId, basePublishIdentity),
     );
   });
 

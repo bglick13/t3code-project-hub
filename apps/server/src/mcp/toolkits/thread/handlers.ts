@@ -522,24 +522,36 @@ export const layer = McpToolAccess.toLayer(
         Effect.gen(function* () {
           const { scope, caller } = yield* loadCaller();
           if (scope.thread === undefined || caller === undefined) return yield* unavailable();
+          if (caller.activeRunId === null) {
+            return yield* new OrchestratorMcpFailure({
+              code: "parent_not_active",
+              message: "The thread has no active run to attach a notification summary to.",
+            });
+          }
           const summary = ThreadNotificationSummaryService.normalizeNotificationSummary(
             input.summary,
           );
           if (summary === null) {
             return yield* new OrchestratorMcpFailure({
               code: "invalid_request",
-              message: "summary must contain non-whitespace text.",
+              message: "summary must contain non-whitespace, non-secret text.",
             });
           }
-          const runId = caller.activeRunId ?? caller.latestRunId ?? null;
-          if (Option.isSome(notificationSummaries)) {
-            yield* notificationSummaries.value.setSummary({
-              threadId: scope.thread.threadId,
-              runId,
-              summary,
+          const runId = caller.activeRunId;
+          const stored = Option.isSome(notificationSummaries)
+            ? yield* notificationSummaries.value.setSummary({
+                threadId: scope.thread.threadId,
+                runId,
+                summary,
+              })
+            : summary;
+          if (stored === null) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "summary must contain non-whitespace, non-secret text.",
             });
           }
-          return { ok: true as const, summary };
+          return { ok: true as const, summary: stored };
         }),
       ),
     };

@@ -126,6 +126,11 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly readMessages?: (
       threadId: ThreadId,
+      options?: {
+        readonly messageRoles?: ReadonlyArray<string>;
+        readonly messageRunIds?: ReadonlyArray<RunId>;
+        readonly recentMessageLimit?: number;
+      },
     ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>>;
     readonly notificationSummaries?: ThreadNotificationSummaryService.ThreadNotificationSummaryService["Service"];
   } = {},
@@ -201,10 +206,18 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getRunCount: () => Effect.die("unused run count"),
     getMessagesById: () => Effect.die("unused messages by id"),
     getTurnItem: () => Effect.die("unused turn item read"),
-    getThreadRecords: ((threadId: ThreadId, _fields: ReadonlyArray<string>) =>
+    getThreadRecords: ((
+      threadId: ThreadId,
+      _fields: ReadonlyArray<string>,
+      queryOptions?: {
+        readonly messageRoles?: ReadonlyArray<string>;
+        readonly messageRunIds?: ReadonlyArray<RunId>;
+        readonly recentMessageLimit?: number;
+      },
+    ) =>
       options.readMessages
         ? options
-            .readMessages(threadId)
+            .readMessages(threadId, queryOptions)
             .pipe(Effect.map((messages) => ({ thread: null, messages })))
         : Effect.die(
             "unused record read",
@@ -1107,7 +1120,7 @@ describe("AgentAwarenessRelay", () => {
         );
         assert.equal(messageReadCount, 0);
 
-        // Next run (run2) completes WITHOUT t3_thread_notify: run1's note must not leak; falls back to assistant message.
+        // Next run (run2) completes WITHOUT t3_thread_notify: run1's note must not leak; falls back to final assistant message.
         currentMessages = [
           {
             id: MessageId.make("msg-3"),
@@ -1116,20 +1129,6 @@ describe("AgentAwarenessRelay", () => {
             nodeId: null,
             role: "assistant",
             text: "## Summary\n\nUpdated **relay** in [fcmPayloads.ts](file:///fcm.ts) with token ghp_abcdefghijklmnopqrstuvwxyz123456.",
-            attachments: [],
-            streaming: false,
-            createdBy: "agent",
-            creationSource: "provider",
-            createdAt: DateTime.makeUnsafe(NOW),
-            updatedAt: DateTime.makeUnsafe(NOW),
-          },
-          {
-            id: MessageId.make("msg-4"),
-            threadId: THREAD_ID,
-            runId: run2,
-            nodeId: null,
-            role: "assistant",
-            text: '```json\n{"ok":true}\n```',
             attachments: [],
             streaming: false,
             createdBy: "agent",
@@ -1189,6 +1188,163 @@ describe("AgentAwarenessRelay", () => {
         yield* relay.publishThread(THREAD_ID);
         assert.equal(publications.at(-1)?.state?.phase, "failed");
         assert.equal(publications.at(-1)?.state?.detail, "Build failed on missing DATABASE_URL");
+      }),
+  );
+
+  it.effect(
+    "auto-fallback inspects only the final assistant message so code-only answers fall back to generic completion",
+    () =>
+      Effect.gen(function* () {
+        const run1 = RunId.make("run-final-only");
+        const limitsSeen: Array<number | undefined> = [];
+        const messages: ReadonlyArray<OrchestrationV2ConversationMessage> = [
+          {
+            id: MessageId.make("msg-progress"),
+            threadId: THREAD_ID,
+            runId: run1,
+            nodeId: null,
+            role: "assistant",
+            text: "Checking tests...",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+          {
+            id: MessageId.make("msg-code-final"),
+            threadId: THREAD_ID,
+            runId: run1,
+            nodeId: null,
+            role: "assistant",
+            text: "```ts\nexport const ok = true;\n```",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+        ];
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          readMessages: (_threadId, queryOptions) =>
+            Effect.sync(() => {
+              limitsSeen.push(queryOptions?.recentMessageLimit);
+              return queryOptions?.recentMessageLimit !== undefined
+                ? messages.slice(-queryOptions.recentMessageLimit)
+                : messages;
+            }),
+        });
+
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "running",
+            activityRunStatus: "running",
+            activeRunId: run1,
+            latestRunId: run1,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            activeRunId: null,
+            latestRunId: run1,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+
+        assert.deepEqual(limitsSeen, [1]);
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.detail, "Review the completed task.");
+      }),
+  );
+
+  it.effect(
+    "defers SQLite fallback transcript reads until completion confirmation and skips duplicate metadata updates",
+    () =>
+      Effect.gen(function* () {
+        const run1 = RunId.make("run-deferred-read");
+        let messageReadCount = 0;
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          readMessages: () =>
+            Effect.sync(() => {
+              messageReadCount += 1;
+              return [
+                {
+                  id: MessageId.make("msg-final"),
+                  threadId: THREAD_ID,
+                  runId: run1,
+                  nodeId: null,
+                  role: "assistant",
+                  text: "All integration tests pass.",
+                  attachments: [],
+                  streaming: false,
+                  createdBy: "agent",
+                  creationSource: "provider",
+                  createdAt: DateTime.makeUnsafe(NOW),
+                  updatedAt: DateTime.makeUnsafe(NOW),
+                },
+              ];
+            }),
+        });
+
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "running",
+            activityRunStatus: "running",
+            activeRunId: run1,
+            latestRunId: run1,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(messageReadCount, 0);
+
+        // Entering completed starts the 5s deferral window: must NOT read SQLite yet.
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            activeRunId: null,
+            latestRunId: run1,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("2 seconds");
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(messageReadCount, 0);
+
+        // Once the 5s window confirms, reads SQLite exactly once and publishes the fallback summary.
+        yield* TestClock.adjust("3 seconds");
+        yield* relay.drain;
+        assert.equal(messageReadCount, 1);
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(publications.at(-1)?.state?.detail, "All integration tests pass.");
+        const publishCountAfterConfirm = publications.length;
+
+        // Subsequent duplicate metadata update for the same completed run skips both SQLite read and publish.
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            activeRunId: null,
+            latestRunId: run1,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+            updatedAt: DateTime.makeUnsafe("2026-09-04T12:05:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(messageReadCount, 1);
+        assert.equal(publications.length, publishCountAfterConfirm);
       }),
   );
 });

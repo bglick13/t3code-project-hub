@@ -125,6 +125,45 @@ describe("ThreadNotificationSummaryService", () => {
     }),
   );
 
+  it.effect("touches LRU recency on getSummary hit so read entries survive eviction", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadNotificationSummaryService.make({ maxEntries: 2 });
+      yield* service.setSummary({ threadId: THREAD_A, runId: RUN_1, summary: "First" });
+      yield* service.setSummary({ threadId: THREAD_B, runId: RUN_1, summary: "Second" });
+      // Read THREAD_A so THREAD_B becomes the least recently used entry.
+      assert.equal(yield* service.getSummary({ threadId: THREAD_A, runId: RUN_1 }), "First");
+      yield* service.setSummary({ threadId: THREAD_C, runId: RUN_1, summary: "Third" });
+
+      assert.equal(yield* service.getSummary({ threadId: THREAD_A, runId: RUN_1 }), "First");
+      assert.isNull(yield* service.getSummary({ threadId: THREAD_B, runId: RUN_1 }));
+      assert.equal(yield* service.getSummary({ threadId: THREAD_C, runId: RUN_1 }), "Third");
+    }),
+  );
+
+  it.effect("scrubs secrets in setSummary and rejects secret-only summaries", () =>
+    Effect.gen(function* () {
+      const service = yield* ThreadNotificationSummaryService.make();
+      const saved = yield* service.setSummary({
+        threadId: THREAD_A,
+        runId: RUN_1,
+        summary: "Rotated Bearer secret12345678 and ghp_abcdefghijklmnopqrstuvwxyz123456",
+      });
+      assert.equal(saved, "Rotated Bearer [redacted] and [redacted]");
+      assert.equal(
+        yield* service.getSummary({ threadId: THREAD_A, runId: RUN_1 }),
+        "Rotated Bearer [redacted] and [redacted]",
+      );
+      assert.isNull(
+        yield* service.setSummary({
+          threadId: THREAD_B,
+          runId: RUN_1,
+          summary: "ghp_abcdefghijklmnopqrstuvwxyz123456",
+        }),
+      );
+      assert.isNull(yield* service.getSummary({ threadId: THREAD_B, runId: RUN_1 }));
+    }),
+  );
+
   it.effect("emits threadId on changes stream when a summary is updated", () =>
     Effect.gen(function* () {
       const service = yield* ThreadNotificationSummaryService.make();
@@ -166,7 +205,28 @@ describe("ThreadNotificationSummaryService", () => {
       "Rotated key sk-proj-1234567890abcdef1234567890 and ghp_abcdefghijklmnopqrstuvwxyz123456 with Bearer abcdef1234567890";
     const scrubbed =
       ThreadNotificationSummaryService.extractNotificationSummaryFromText(withSecrets);
-    assert.equal(scrubbed, "Rotated key [redacted] and [redacted] with [redacted]");
+    assert.equal(scrubbed, "Rotated key [redacted] and [redacted] with Bearer [redacted]");
+
+    assert.equal(
+      ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+        "Open https://app.example/pair#token=abcdef123456 and pass Bearer `secret12345678` header.",
+      ),
+      "Open https://app.example/pair#token=[redacted] and pass Bearer [redacted] header.",
+    );
+
+    assert.equal(
+      ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+        "Visit `/pair#token=abcdef123456` to finish pairing.",
+      ),
+      "Visit /pair#token=[redacted] to finish pairing.",
+    );
+
+    assert.equal(
+      ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+        "Bearer `secret12345678`\n\nDeployed staging build.",
+      ),
+      "Deployed staging build.",
+    );
 
     assert.isNull(
       ThreadNotificationSummaryService.extractNotificationSummaryFromText(
@@ -216,6 +276,39 @@ describe("ThreadNotificationSummaryService", () => {
         "Plan ready: 3 files to update",
       );
 
+      const scrubbed = yield* server
+        .callTool({
+          name: "t3_thread_notify",
+          arguments: {
+            summary: "Rotated Bearer secret12345678 and ghp_abcdefghijklmnopqrstuvwxyz123456",
+          },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      assert.isFalse(scrubbed.isError === true);
+      assert.deepEqual(parseToolJson(scrubbed), {
+        ok: true,
+        summary: "Rotated Bearer [redacted] and [redacted]",
+      });
+      assert.equal(
+        yield* summaries.getSummary({ threadId: THREAD_A, runId: RUN_1 }),
+        "Rotated Bearer [redacted] and [redacted]",
+      );
+
+      const secretOnly = yield* server
+        .callTool({
+          name: "t3_thread_notify",
+          arguments: { summary: "ghp_abcdefghijklmnopqrstuvwxyz123456" },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+          Effect.provideService(McpSchema.McpServerClient, mcpClient),
+        );
+      assert.isTrue(secretOnly.isError === true);
+      assert.include(JSON.stringify(parseToolJson(secretOnly)), "invalid_request");
+
       const blank = yield* server
         .callTool({
           name: "t3_thread_notify",
@@ -229,6 +322,57 @@ describe("ThreadNotificationSummaryService", () => {
       assert.include(JSON.stringify(parseToolJson(blank)), "invalid_request");
     }).pipe(Effect.provide(makeThreadToolkitLayer(shell)));
   });
+
+  it.effect(
+    "t3_thread_notify rejects calls when activeRunId is null even with pending background subagents and latestRunId",
+    () => {
+      const baseShell = McpToolAccessTestkit.liveThreadShell(THREAD_A, {
+        activeRunId: null,
+      });
+      const shell: OrchestrationV2ThreadShell = {
+        ...baseShell,
+        status: "completed",
+        latestRunId: RUN_1,
+        pendingBackgroundTasks: [
+          {
+            taskId: "subagent-1",
+            kind: "subagent",
+            providerInstanceId: baseShell.providerInstanceId,
+            description: "Worker",
+          },
+        ],
+      };
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        requestNamespace: "session-1",
+        thread: {
+          threadId: THREAD_A,
+          providerSessionId: "session-1",
+          providerInstanceId: shell.providerInstanceId,
+        },
+        client: undefined,
+        issuedAt: 0,
+        capabilities: new Set(["orchestration"]),
+      };
+
+      return Effect.gen(function* () {
+        const server = yield* McpServer.McpServer;
+        const summaries = yield* ThreadNotificationSummaryService.ThreadNotificationSummaryService;
+        const response = yield* server
+          .callTool({
+            name: "t3_thread_notify",
+            arguments: { summary: "Should not attach to completed run" },
+          })
+          .pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            Effect.provideService(McpSchema.McpServerClient, mcpClient),
+          );
+        assert.isTrue(response.isError === true);
+        assert.include(JSON.stringify(parseToolJson(response)), "parent_not_active");
+        assert.isNull(yield* summaries.getSummary({ threadId: THREAD_A, runId: RUN_1 }));
+      }).pipe(Effect.provide(makeThreadToolkitLayer(shell)));
+    },
+  );
 
   it.effect("t3_thread_notify rejects outside MCP clients without a thread scope", () => {
     const shell = McpToolAccessTestkit.liveThreadShell(THREAD_A, { activeRunId: RUN_1 });

@@ -176,30 +176,43 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
       )
     }
     val body = body(context)
-    val lineBreak = body.indexOf('\n')
-    val firstLine = if (lineBreak >= 0) body.subSequence(0, lineBreak) else body
-    builder.setContentText(firstLine).setStyle(NotificationCompat.BigTextStyle().bigText(body))
+    val contentText = if (rows.size == 1 && hero != null) {
+      singleRowDetailLines(context, hero).firstOrNull() ?: body
+    } else {
+      val lineBreak = body.indexOf('\n')
+      if (lineBreak >= 0) body.subSequence(0, lineBreak) else body
+    }
+    builder.setContentText(contentText).setStyle(NotificationCompat.BigTextStyle().bigText(body))
     // Thread update timestamps can change while an approval remains pending.
     // Leave the timer hidden until the payload has a stable phase-entry timestamp.
     builder.setShowWhen(false).setUsesChronometer(false)
+  }
+
+  private fun singleRowDetailLines(context: Context, row: ActivityRow): List<CharSequence> {
+    val childrenSummary = formatChildrenSummary(context, row)
+    val waitingCount = row.children?.waitingCount ?: 0
+    val summary = row.summary.takeIf { it.isNotBlank() }?.let { summaryLine(context, it) }
+    val children =
+      childrenSummary.takeIf { it.isNotBlank() }?.let { childrenLine(context, it, waitingCount) }
+    return if (waitingCount > 0) {
+      listOfNotNull(children, summary)
+    } else {
+      listOfNotNull(summary, children)
+    }
   }
 
   private fun body(context: Context): CharSequence = when {
     hero == null -> legacyBody
     rows.size == 1 -> {
       val line = statusLine(context, hero.copy(title = hero.project), "")
-      val childrenSummary = formatChildrenSummary(context, hero)
-      if (hero.summary.isBlank() && childrenSummary.isBlank()) {
+      val details = singleRowDetailLines(context, hero)
+      if (details.isEmpty()) {
         line
       } else {
         SpannableStringBuilder(line).apply {
-          if (hero.summary.isNotBlank()) {
+          details.forEach { detail ->
             append("\n")
-            append(summaryLine(context, hero.summary))
-          }
-          if (childrenSummary.isNotBlank()) {
-            append("\n")
-            append(childrenLine(context, childrenSummary, hero.children?.waitingCount ?: 0))
+            append(detail)
           }
         }
       }

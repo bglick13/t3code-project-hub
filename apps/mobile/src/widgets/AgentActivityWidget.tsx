@@ -204,6 +204,7 @@ export function AgentActivityWidget(
   const renderRow = (row: AgentActivityRowProps, key: string) => {
     const rowChildren = activeChildrenOf(row);
     const rowSummary = rowSummaryOf(row);
+    const showWaitingChildren = rowChildren !== null && rowChildren.waitingCount > 0;
     if (small || accessory) {
       return (
         <VStack key={key} alignment="leading" spacing={1}>
@@ -223,16 +224,17 @@ export function AgentActivityWidget(
               lineLimit(1),
             ]}
           >
-            {rowChildren
+            {showWaitingChildren
               ? `${row.status} · ${formatChildrenPrefix(rowChildren)}`
-              : rowSummary
+              : rowSummary !== null
                 ? `${row.status} · ${rowSummary}`
-                : row.status}
+                : rowChildren !== null
+                  ? `${row.status} · ${formatChildrenPrefix(rowChildren)}`
+                  : row.status}
           </Text>
         </VStack>
       );
     }
-    const showWaitingChildren = rowChildren !== null && rowChildren.waitingCount > 0;
     const secondary = showWaitingChildren ? (
       <Text
         modifiers={[

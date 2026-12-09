@@ -600,5 +600,54 @@ describe("AgentActivity", () => {
     expect(JSON.stringify(smallWidget)).toContain(
       "Done · Auth middleware refactored; 14/14 tests pass",
     );
+
+    // Small and accessory widgets match medium priority: waiting children > summary > working children.
+    const workingParentWithSummary = row({
+      threadTitle: "Coordinator · T3 Code",
+      projectTitle: "T3 Code",
+      phase: "running",
+      status: "Working",
+      summary: "Reviewing worker PRs",
+      children: {
+        activeCount: 2,
+        titles: ["Worker A", "Worker B"],
+        waitingCount: 0,
+      },
+    });
+    for (const widgetFamily of ["systemSmall", "accessoryRectangular"] as const) {
+      const workingTree = AgentActivityWidget(
+        {
+          title: "T3 Code",
+          subtitle: "Agent work in progress",
+          activeCount: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          activities: [workingParentWithSummary],
+        },
+        {
+          colorScheme: "dark",
+          widgetFamily,
+          widgetRenderingMode: "fullColor",
+        } as never,
+      );
+      expect(JSON.stringify(workingTree)).toContain("Working · Reviewing worker PRs");
+      expect(JSON.stringify(workingTree)).not.toContain("2 agents working");
+
+      const waitingTree = AgentActivityWidget(
+        {
+          title: "T3 Code",
+          subtitle: "Agent work in progress",
+          activeCount: 1,
+          updatedAt: "2026-01-01T00:00:00.000Z",
+          activities: [waitingParent],
+        },
+        {
+          colorScheme: "dark",
+          widgetFamily,
+          widgetRenderingMode: "fullColor",
+        } as never,
+      );
+      expect(JSON.stringify(waitingTree)).toContain("Working · 2 agents · 1 waiting");
+      expect(JSON.stringify(waitingTree)).not.toContain("Reviewing worker PRs");
+    }
   });
 });
