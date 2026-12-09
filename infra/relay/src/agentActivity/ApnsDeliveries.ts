@@ -29,7 +29,7 @@ import {
   sanitizeApnsNotificationPayload,
   withActivityActions,
 } from "./agentActivityPayloads.ts";
-import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
+import { aggregateRowForState, makeAggregateState } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
 import {
   ApnsDeliveryJobLiveActivityAggregateMissing,
@@ -54,6 +54,7 @@ import {
   alertForTerminalAggregate,
   rowChildrenChanged,
   rowPhasesChanged,
+  rowSummaryChanged,
   shouldAlertForActivity,
 } from "./agentActivityAlerts.ts";
 const MIN_LIVE_ACTIVITY_UPDATE_INTERVAL_MS = 15_000;
@@ -178,7 +179,8 @@ function shouldUpdateLiveActivity(input: {
   // Throttling them would leave the card showing a stale state indefinitely.
   if (
     rowPhasesChanged(input.previousAggregate, input.nextAggregate) ||
-    rowChildrenChanged(input.previousAggregate, input.nextAggregate)
+    rowChildrenChanged(input.previousAggregate, input.nextAggregate) ||
+    rowSummaryChanged(input.previousAggregate, input.nextAggregate)
   ) {
     return true;
   }
@@ -209,7 +211,12 @@ function notificationForState(input: {
   }
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
-  const plain = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const row = aggregateRowForState(state);
+  const plainWithSummary = notificationForActivity(row);
+  const plain =
+    row.summary === undefined || Apns.fitsPushNotificationLimit(plainWithSummary)
+      ? plainWithSummary
+      : notificationForActivity({ ...row, summary: undefined });
   const actionable = withActivityActions(plain, state, input.sourceEnvironmentId);
   // Text caps count characters, so escaped or multibyte options can overflow APNs' 4 KB.
   return actionable === plain || Apns.fitsPushNotificationLimit(actionable) ? actionable : plain;

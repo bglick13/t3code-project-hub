@@ -29,6 +29,7 @@ import { COORDINATOR_FAILURE_ALERT } from "./ProjectCoordinatorRotationService.t
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
+import * as ThreadNotificationSummaryService from "./ThreadNotificationSummaryService.ts";
 import { nowIso } from "./projectHubUtils.ts";
 
 /** Coalesces a burst of Hub writes and run events into one reconcile. */
@@ -111,25 +112,44 @@ function resolveCoordinatorAwarenessState(input: {
   readonly projectTitle: string;
   readonly thread: AgentAwarenessThread;
   readonly lead: ProjectOutboxService.UnreadAttentionLead | null;
+  readonly explicitSummary: string | null;
 }): RelayAgentActivityState | null {
-  const { environmentId, projectId, projectTitle, thread, lead } = input;
+  const { environmentId, projectId, projectTitle, thread, lead, explicitSummary } = input;
   const run = projectThreadAwarenessV2({ environmentId, project: { title: projectTitle }, thread });
-  const [phase, headline]: [RelayAgentActivityState["phase"] | null, string] =
-    lead?.failure === true
-      ? ["failed", clipRelayHeadline(lead.title, "Coordinator failed")]
-      : lead != null
-        ? ["waiting_for_input", clipRelayHeadline(lead.title, "Coordinator needs you")]
-        : run?.phase === "waiting_for_input" || run?.phase === "waiting_for_approval"
-          ? [run.phase, run.headline]
-          : run?.phase === "starting" || run?.phase === "running"
-            ? ["running", "Coordinator is working"]
-            : // A failed run is reported by its failure alert, so reading that alert clears it.
-              [null, ""];
+  let phase: RelayAgentActivityState["phase"] | null = null;
+  let headline = "";
+  let detail: string | undefined;
+  if (lead?.failure === true) {
+    phase = "failed";
+    headline = clipRelayHeadline(lead.title, "Coordinator failed");
+  } else if (lead != null) {
+    phase = "waiting_for_input";
+    headline = clipRelayHeadline(lead.title, "Coordinator needs you");
+    const bodySummary = ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+      lead.body,
+    );
+    if (bodySummary !== null && bodySummary.toLowerCase() !== headline.toLowerCase()) {
+      detail = bodySummary;
+    }
+  } else if (run?.phase === "waiting_for_input" || run?.phase === "waiting_for_approval") {
+    phase = run.phase;
+    headline = run.headline;
+    detail = explicitSummary ?? undefined;
+  } else if (run?.phase === "starting" || run?.phase === "running") {
+    phase = "running";
+    headline = "Coordinator is working";
+    detail = explicitSummary ?? undefined;
+  } else if (run?.phase === "completed" && explicitSummary !== null) {
+    phase = "completed";
+    headline = "Agent finished";
+    detail = explicitSummary;
+  }
   if (phase === null) return null;
   return {
     ...buildCoordinatorWorkingState({ environmentId, projectId, projectTitle, thread }),
     phase,
     headline,
+    ...(detail === undefined ? {} : { detail }),
     updatedAt: lead?.sentAt ?? DateTime.formatIso(thread.updatedAt),
     ...(phase === "waiting_for_input" ? leadActions(projectId, headline, lead) : {}),
   };
@@ -143,6 +163,9 @@ const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const relay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
+  const notificationSummaries = yield* Effect.serviceOption(
+    ThreadNotificationSummaryService.ThreadNotificationSummaryService,
+  );
   // Every configured Coordinator, archived ones included, so an unarchive wakes the publisher.
   let coordinatorIds = new Set<ThreadId>();
   // Notification-only devices alert on every attention publish, so a row keeps the state that
@@ -163,6 +186,12 @@ const make = Effect.gen(function* () {
     const project = yield* projects.getById(projectId);
     if (Option.isNone(project)) return undefined;
     const projectTitle = project.value.title;
+    const explicitSummary = Option.isSome(notificationSummaries)
+      ? yield* notificationSummaries.value.getSummary({
+          threadId: thread.id,
+          runId: thread.activeRunId ?? thread.latestRunId ?? null,
+        })
+      : null;
     return {
       state: resolveCoordinatorAwarenessState({
         environmentId,
@@ -170,6 +199,7 @@ const make = Effect.gen(function* () {
         projectTitle,
         thread,
         lead: yield* outbox.unreadAttentionLead(projectId, COORDINATOR_FAILURE_ALERT),
+        explicitSummary,
       }),
       idleWithChildrenState: buildCoordinatorWorkingState({
         environmentId,
@@ -281,6 +311,13 @@ const make = Effect.gen(function* () {
           : Effect.void,
       ),
     );
+    if (Option.isSome(notificationSummaries)) {
+      yield* forkParked(
+        Stream.runForEach(notificationSummaries.value.changes, (threadId) =>
+          coordinatorIds.has(threadId) ? signal : Effect.void,
+        ),
+      );
+    }
     yield* forkParked(
       Effect.gen(function* () {
         // The first pass claims each Coordinator before the relay's startup catch-up projects it.

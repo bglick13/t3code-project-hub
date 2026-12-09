@@ -140,8 +140,8 @@ function liveActivityAlertPayload(alert: ApnsLiveActivityAlert) {
 }
 
 // Text caps count characters, so multibyte titles can overflow APNs' 4 KB limit.
-// Shorten titles and alert text first, then strip child titles and children before
-// dropping the last (lowest-priority) row and fitting again.
+// Drop optional row summaries first, then shorten titles and alert text, then strip
+// child titles and children before dropping the last (lowest-priority) row and fitting again.
 function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveActivityRequest {
   let request = buildLiveActivityRequest(input);
   const state = input.state;
@@ -149,13 +149,22 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
     return request;
   }
   type ChildrenFitMode = "full" | "counts-only" | "none";
-  const fit = (maxTextLength: number, rowCount: number, childrenMode: ChildrenFitMode) =>
+  const fit = (
+    maxTextLength: number,
+    rowCount: number,
+    childrenMode: ChildrenFitMode,
+    includeSummary: boolean,
+  ) =>
     buildLiveActivityRequest({
       ...input,
       state: {
         ...state,
         activities: state.activities.slice(0, rowCount).map((row) => {
-          const { children: rawChildren, ...rest } = row;
+          const { children: rawChildren, summary: rawSummary, ...rest } = row;
+          const summary =
+            !includeSummary || rawSummary === undefined
+              ? undefined
+              : truncateText(rawSummary, maxTextLength);
           const children =
             rawChildren === undefined || childrenMode === "none"
               ? undefined
@@ -171,6 +180,7 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
             projectTitle: truncateText(row.projectTitle, maxTextLength),
             threadTitle: truncateText(row.threadTitle, maxTextLength),
             modelTitle: truncateText(row.modelTitle, maxTextLength),
+            ...(summary === undefined ? {} : { summary }),
             ...(children === undefined ? {} : { children }),
           };
         }),
@@ -185,11 +195,20 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
   let rowCount = state.activities.length;
   let maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
   let childrenMode: ChildrenFitMode = "full";
+  let includeSummary = true;
   while (
     !fitsLiveActivityLimit(request) &&
-    (rowCount > 0 || maxTextLength > MIN_FITTED_TEXT_LENGTH || childrenMode !== "none")
+    (rowCount > 0 ||
+      includeSummary ||
+      maxTextLength > MIN_FITTED_TEXT_LENGTH ||
+      childrenMode !== "none")
   ) {
-    if (maxTextLength > MIN_FITTED_TEXT_LENGTH) {
+    if (
+      includeSummary &&
+      state.activities.slice(0, rowCount).some((row) => row.summary !== undefined)
+    ) {
+      includeSummary = false;
+    } else if (maxTextLength > MIN_FITTED_TEXT_LENGTH) {
       maxTextLength = Math.floor(maxTextLength * 0.8);
     } else if (
       childrenMode === "full" &&
@@ -205,10 +224,11 @@ function makeLiveActivityRequest(input: MakeLiveActivityRequestInput): ApnsLiveA
       rowCount -= 1;
       maxTextLength = MAX_SUMMARY_TEXT_LENGTH;
       childrenMode = "full";
+      includeSummary = true;
     } else {
       break;
     }
-    request = fit(maxTextLength, rowCount, childrenMode);
+    request = fit(maxTextLength, rowCount, childrenMode, includeSummary);
   }
   return request;
 }

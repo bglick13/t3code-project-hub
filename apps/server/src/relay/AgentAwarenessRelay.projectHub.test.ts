@@ -2,10 +2,13 @@ import { assert, describe, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
   EnvironmentId,
+  MessageId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ThreadShell,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   RuntimeRequestId,
   ThreadId,
 } from "@t3tools/contracts";
@@ -30,6 +33,7 @@ import {
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadNotificationSummaryService from "../projectHub/ThreadNotificationSummaryService.ts";
 import * as AgentAwarenessRelay from "./AgentAwarenessRelay.ts";
 
 const THREAD_ID = ThreadId.make("relay-thread");
@@ -120,6 +124,10 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
     readonly domainEvents?: Stream.Stream<OrchestrationV2DomainEvent>;
     readonly catchUpThreads?: ReadonlyArray<OrchestrationV2ThreadShell>;
+    readonly readMessages?: (
+      threadId: ThreadId,
+    ) => Effect.Effect<ReadonlyArray<OrchestrationV2ConversationMessage>>;
+    readonly notificationSummaries?: ThreadNotificationSummaryService.ThreadNotificationSummaryService["Service"];
   } = {},
 ) {
   const values = new Map<string, Uint8Array>(
@@ -193,7 +201,14 @@ const makeTestRelay = Effect.fnUntraced(function* (
     getRunCount: () => Effect.die("unused run count"),
     getMessagesById: () => Effect.die("unused messages by id"),
     getTurnItem: () => Effect.die("unused turn item read"),
-    getThreadRecords: () => Effect.die("unused record read"),
+    getThreadRecords: ((threadId: ThreadId, _fields: ReadonlyArray<string>) =>
+      options.readMessages
+        ? options
+            .readMessages(threadId)
+            .pipe(Effect.map((messages) => ({ thread: null, messages })))
+        : Effect.die(
+            "unused record read",
+          )) as ThreadManagementService.ThreadManagementService["Service"]["getThreadRecords"],
     getThreadProjection: unused,
     getCheckpointContext: unused,
     getThreadSnapshot: unused,
@@ -273,7 +288,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     updatedAt: NOW,
     deletedAt: null,
   };
-  const relay = yield* AgentAwarenessRelay.make.pipe(
+  const baseRelay = AgentAwarenessRelay.make.pipe(
     Effect.provide(EnvironmentKeys.layer),
     Effect.provideService(ServerSecretStore.ServerSecretStore, secrets),
     Effect.provideService(ThreadManagementService.ThreadManagementService, threads),
@@ -298,6 +313,14 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
+  const relay = yield* options.notificationSummaries !== undefined
+    ? baseRelay.pipe(
+        Effect.provideService(
+          ThreadNotificationSummaryService.ThreadNotificationSummaryService,
+          options.notificationSummaries,
+        ),
+      )
+    : baseRelay;
   return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
 });
 
@@ -985,5 +1008,187 @@ describe("AgentAwarenessRelay", () => {
         waitingCount: 0,
       });
     }),
+  );
+
+  it.effect(
+    "prefers explicit t3_thread_notify summary over assistant message fallback and keeps failed runs redacted unless explicitly set",
+    () =>
+      Effect.gen(function* () {
+        const run1 = RunId.make("run-summary-1");
+        const run2 = RunId.make("run-summary-2");
+        const run3 = RunId.make("run-summary-3");
+        const summaries = yield* ThreadNotificationSummaryService.make();
+        let messageReadCount = 0;
+        let currentMessages: ReadonlyArray<OrchestrationV2ConversationMessage> = [
+          {
+            id: MessageId.make("msg-1"),
+            threadId: THREAD_ID,
+            runId: run1,
+            nodeId: null,
+            role: "assistant",
+            text: "## Summary\n\nRefactored middleware with sk-proj-1234567890abcdef1234567890 scrubbed.",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+          {
+            id: MessageId.make("msg-2"),
+            threadId: THREAD_ID,
+            runId: run1,
+            nodeId: null,
+            role: "assistant",
+            text: "```ts\nconsole.log('code-only final message');\n```",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+        ];
+
+        const { relay, currentShell, publications } = yield* makeTestRelay({
+          notificationSummaries: summaries,
+          readMessages: () =>
+            Effect.sync(() => {
+              messageReadCount += 1;
+              return currentMessages;
+            }),
+        });
+
+        // Running thread does not read assistant messages.
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "running",
+            activityRunStatus: "running",
+            activeRunId: run1,
+            latestRunId: run1,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(messageReadCount, 0);
+
+        // Explicit summary on running updates detail immediately.
+        yield* summaries.setSummary({
+          threadId: THREAD_ID,
+          runId: run1,
+          summary: "Running migration step 2/4",
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.at(-1)?.state?.detail, "Running migration step 2/4");
+        assert.equal(messageReadCount, 0);
+
+        // Completing run1 prefers explicit summary over assistant fallback.
+        yield* summaries.setSummary({
+          threadId: THREAD_ID,
+          runId: run1,
+          summary: "Auth middleware refactored; 14/14 tests pass",
+        });
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            activeRunId: null,
+            latestRunId: run1,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:01:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(
+          publications.at(-1)?.state?.detail,
+          "Auth middleware refactored; 14/14 tests pass",
+        );
+        assert.equal(messageReadCount, 0);
+
+        // Next run (run2) completes WITHOUT t3_thread_notify: run1's note must not leak; falls back to assistant message.
+        currentMessages = [
+          {
+            id: MessageId.make("msg-3"),
+            threadId: THREAD_ID,
+            runId: run2,
+            nodeId: null,
+            role: "assistant",
+            text: "## Summary\n\nUpdated **relay** in [fcmPayloads.ts](file:///fcm.ts) with token ghp_abcdefghijklmnopqrstuvwxyz123456.",
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+          {
+            id: MessageId.make("msg-4"),
+            threadId: THREAD_ID,
+            runId: run2,
+            nodeId: null,
+            role: "assistant",
+            text: '```json\n{"ok":true}\n```',
+            attachments: [],
+            streaming: false,
+            createdBy: "agent",
+            creationSource: "provider",
+            createdAt: DateTime.makeUnsafe(NOW),
+            updatedAt: DateTime.makeUnsafe(NOW),
+          },
+        ];
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "running",
+            activityRunStatus: "running",
+            activeRunId: run2,
+            latestRunId: run2,
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "completed",
+            activeRunId: null,
+            latestRunId: run2,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:02:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        yield* TestClock.adjust("5 seconds");
+        yield* relay.drain;
+        assert.equal(publications.at(-1)?.state?.phase, "completed");
+        assert.equal(
+          publications.at(-1)?.state?.detail,
+          "Updated relay in fcmPayloads.ts with token [redacted].",
+        );
+        assert.isAbove(messageReadCount, 0);
+
+        // Failed run without t3_thread_notify stays redacted; with explicit t3_thread_notify surfaces it.
+        yield* Ref.set(
+          currentShell,
+          shell({
+            status: "failed",
+            activeRunId: null,
+            latestRunId: run3,
+            latestRunCompletedAt: DateTime.makeUnsafe("2026-09-04T12:03:00.000Z"),
+          }),
+        );
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.at(-1)?.state?.phase, "failed");
+        assert.equal(publications.at(-1)?.state?.detail, "The agent run failed.");
+
+        yield* summaries.setSummary({
+          threadId: THREAD_ID,
+          runId: run3,
+          summary: "Build failed on missing DATABASE_URL",
+        });
+        yield* relay.publishThread(THREAD_ID);
+        assert.equal(publications.at(-1)?.state?.phase, "failed");
+        assert.equal(publications.at(-1)?.state?.detail, "Build failed on missing DATABASE_URL");
+      }),
   );
 });

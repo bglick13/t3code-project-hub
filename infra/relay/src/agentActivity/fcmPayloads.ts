@@ -34,6 +34,10 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
   const lines = rows.map((row) =>
     [row.status, clean(row.threadTitle), clean(row.projectTitle)].join("\t"),
   );
+  const summaryEntries = rows.flatMap((row, index) => {
+    const summary = row.summary ? clean(row.summary) : "";
+    return summary.length > 0 ? ([[`activity_summary_${index}`, summary]] as const) : [];
+  });
   // Structured fields let Android format localized pluralized copy from native resources.
   const childEntries = rows.flatMap((row, index) => {
     if (row.children === undefined) return [];
@@ -70,9 +74,10 @@ export function androidActivityData(aggregate: RelayAgentActivityAggregateState 
     activity_active_count: String(activeCount),
     activity_attention_count: String(attentionCount),
     activity_body: hero
-      ? `${hero.status}: ${clean(hero.threadTitle)} · ${clean(hero.projectTitle)}`
+      ? `${hero.status}: ${clean(hero.threadTitle)} · ${hero.summary ? clean(hero.summary) : clean(hero.projectTitle)}`
       : "",
     ...Object.fromEntries(lines.map((line, index) => [`activity_line_${index}`, line])),
+    ...Object.fromEntries(summaryEntries),
     ...Object.fromEntries(childEntries),
     activity_path: rows[0]?.deepLink ?? "/",
     activity_expires_at: String(expiresAt),
@@ -88,6 +93,7 @@ export function fitFcmData(input: Readonly<Record<string, string>>): Record<stri
       key.endsWith("_body") ||
       key.endsWith("_title") ||
       key.startsWith("activity_line_") ||
+      key.startsWith("activity_summary_") ||
       key.startsWith("activity_children_titles_") ||
       /^activity_children_\d+$/.test(key),
   );

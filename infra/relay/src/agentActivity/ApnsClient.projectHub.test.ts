@@ -200,4 +200,44 @@ describe("ApnsClient", () => {
       expect(encoded).not.toContain("req-internal-1");
     }).pipe(Effect.provide(layerTest)),
   );
+
+  it.effect(
+    "drops optional row summaries before titles or rows when a Live Activity nears APNs' 4 KB limit",
+    () =>
+      Effect.gen(function* () {
+        const apns = yield* ApnsClient.ApnsClient;
+        const summaryHeavyState: RelayAgentActivityAggregateState = {
+          ...state,
+          activeCount: 5,
+          activities: Array.from({ length: 5 }, (_, index) => ({
+            environmentId: EnvironmentId.make(`11111111-2222-3333-4444-55555555555${index}`),
+            threadId: ThreadId.make(`aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${index}`),
+            projectTitle: "T3 Code",
+            threadTitle: `Task ${index} ${"界".repeat(60)}`,
+            modelTitle: "gpt-5.4",
+            phase: "completed" as const,
+            status: "Done",
+            summary: "🚀".repeat(60),
+            updatedAt: DateTime.formatIso(now),
+            deepLink: `/threads/11111111-2222-3333-4444-55555555555${index}/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee${index}`,
+          })),
+        };
+        const request = apns.makeLiveActivityRequest({
+          event: "update",
+          token: "token",
+          state: summaryHeavyState,
+          nowEpochSeconds: 0,
+          nowIso: DateTime.formatIso(now),
+        });
+        const encoded = JSON.stringify(request.payload);
+        expect(new TextEncoder().encode(encoded).byteLength).toBeLessThanOrEqual(4096);
+        const contentProps = JSON.parse(
+          (request.payload as { aps: { "content-state": { props: string } } }).aps["content-state"]
+            .props,
+        ) as RelayAgentActivityAggregateState;
+        expect(contentProps.activities).toHaveLength(5);
+        expect(contentProps.activities.every((row) => row.summary === undefined)).toBe(true);
+        expect(contentProps.activities[0]?.threadTitle).toBe(`Task 0 ${"界".repeat(60)}`);
+      }).pipe(Effect.provide(layerTest)),
+  );
 });

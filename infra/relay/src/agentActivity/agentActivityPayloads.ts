@@ -50,12 +50,24 @@ export function isExpiredAgentActivityState(
 }
 
 export const MAX_SUMMARY_TEXT_LENGTH = MAX_RELAY_SUMMARY_TEXT_LENGTH;
+export const MAX_NOTIFICATION_BODY_LENGTH = 160;
 const MAX_STATUS_TEXT_LENGTH = 40;
 const MAX_DEEP_LINK_LENGTH = 512;
 // Banners render five rows; the expanded Dynamic Island shows the top three.
 export const MAX_ACTIVITY_ROWS = 5;
 
 export const truncateText = truncateRelayText;
+
+export function stripControlCharacters(value: string): string {
+  let result = "";
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || (code >= 0x20 && code !== 0x7f)) {
+      result += value[index];
+    }
+  }
+  return result;
+}
 
 function sanitizeDeepLink(value: string): string {
   const trimmed = value.trim();
@@ -65,17 +77,28 @@ function sanitizeDeepLink(value: string): string {
   return truncateText(trimmed, MAX_DEEP_LINK_LENGTH);
 }
 
+function sanitizeActivitySummary(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const cleaned = truncateText(
+    stripControlCharacters(value).replace(/\s+/g, " "),
+    MAX_SUMMARY_TEXT_LENGTH,
+  );
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function sanitizeAgentActivityAggregateRow(
   row: RelayAgentActivityAggregateRow,
 ): RelayAgentActivityAggregateRow {
-  const { children: rawChildren, ...rest } = row;
+  const { children: rawChildren, summary: rawSummary, ...rest } = row;
   const children = sanitizeRelayChildrenSummary(rawChildren);
+  const summary = sanitizeActivitySummary(rawSummary);
   return {
     ...rest,
     projectTitle: truncateText(row.projectTitle, MAX_SUMMARY_TEXT_LENGTH),
     threadTitle: truncateText(row.threadTitle, MAX_SUMMARY_TEXT_LENGTH),
     modelTitle: truncateText(row.modelTitle, MAX_SUMMARY_TEXT_LENGTH),
     status: truncateText(row.status, MAX_STATUS_TEXT_LENGTH),
+    ...(summary === undefined ? {} : { summary }),
     deepLink: sanitizeDeepLink(row.deepLink),
     ...(children === undefined ? {} : { children }),
   };
@@ -105,7 +128,7 @@ export function sanitizeApnsNotificationPayload(
     title: truncateText(notification.title, MAX_SUMMARY_TEXT_LENGTH),
     body: truncateText(
       notification.body,
-      notification.actionIds === undefined ? MAX_SUMMARY_TEXT_LENGTH : MAX_CHOICE_BODY_LENGTH,
+      notification.actionIds === undefined ? MAX_NOTIFICATION_BODY_LENGTH : MAX_CHOICE_BODY_LENGTH,
     ),
     deepLink: sanitizeDeepLink(notification.deepLink),
   };
@@ -148,13 +171,31 @@ export function withActivityActions(
   });
 }
 
+export function formatActivityNotificationBody(row: RelayAgentActivityAggregateRow): string {
+  const activity = sanitizeAgentActivityAggregateRow(row);
+  if (activity.summary === undefined) {
+    return `${activity.status}: ${activity.projectTitle}`;
+  }
+  const titleIncludesProject =
+    activity.projectTitle.length > 0 &&
+    activity.threadTitle.toLowerCase().includes(activity.projectTitle.toLowerCase());
+  const rawBody = titleIncludesProject
+    ? activity.phase === "waiting_for_input" || activity.phase === "waiting_for_approval"
+      ? activity.summary
+      : `${activity.status} · ${activity.summary}`
+    : activity.phase === "completed"
+      ? `${activity.projectTitle} · ${activity.summary}`
+      : `${activity.status} · ${activity.projectTitle} · ${activity.summary}`;
+  return truncateText(rawBody, MAX_NOTIFICATION_BODY_LENGTH);
+}
+
 export function notificationForActivity(
   row: RelayAgentActivityAggregateRow,
 ): ApnsNotificationPayload {
   const activity = sanitizeAgentActivityAggregateRow(row);
   return sanitizeApnsNotificationPayload({
     title: activity.threadTitle,
-    body: `${activity.status}: ${activity.projectTitle}`,
+    body: formatActivityNotificationBody(activity),
     environmentId: activity.environmentId,
     threadId: activity.threadId,
     deepLink: activity.deepLink,

@@ -129,3 +129,29 @@ it("alerts Android when a newly waiting child appears under an already-waiting c
     }),
   ).toBeNull();
 });
+
+it("surfaces rich summaries in Android alerts and ongoing activity_summary fields within FCM budget", () => {
+  const completed: RelayAgentActivityState = {
+    ...state,
+    phase: "completed",
+    headline: "Agent finished",
+    detail: "Auth middleware refactored; 14/14 tests pass",
+  };
+  const stateAlert = FcmDeliveries.androidAlertForState(completed, preferences, 0);
+  expect(stateAlert?.alert_title).toBe("Fix notifications");
+  expect(stateAlert?.alert_body).toBe("Project · Auth middleware refactored; 14/14 tests pass");
+
+  const payload = androidActivityData(aggregateFor([completed]));
+  expect(payload).toMatchObject({
+    activity_line_0: "Done\tFix notifications\tProject",
+    activity_summary_0: "Auth middleware refactored; 14/14 tests pass",
+    activity_body: "Done: Fix notifications · Auth middleware refactored; 14/14 tests pass",
+  });
+
+  const fitted = fitFcmData({
+    ...payload,
+    device_id: "x".repeat(3300),
+    activity_summary_0: "界".repeat(200),
+  });
+  expect(new TextEncoder().encode(encodeJson(fitted)).length).toBeLessThanOrEqual(3800);
+});

@@ -490,4 +490,115 @@ describe("AgentActivity", () => {
       }),
     ).toEqual({ hasText: true, locale: "de" });
   });
+
+  it("renders row.summary beneath the title across Live Activity and widget sizes while prioritizing waiting children", () => {
+    const liveEnv = {
+      colorScheme: "dark",
+      isLuminanceReduced: false,
+      isLiquidGlassAvailable: false,
+      isStale: false,
+      widgetRenderingMode: "fullColor",
+    };
+    const completedRow = row({
+      threadTitle: "Refactor auth",
+      projectTitle: "T3 Code",
+      phase: "completed",
+      status: "Done",
+      summary: "Auth middleware refactored; 14/14 tests pass",
+    });
+    const layout = render(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work completed",
+        activeCount: 0,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [completedRow],
+      },
+      liveEnv,
+    );
+    expect(JSON.stringify(layout.banner)).toContain("Auth middleware refactored; 14/14 tests pass");
+    expect(JSON.stringify(layout.bannerSmall)).toContain(
+      "Auth middleware refactored; 14/14 tests pass",
+    );
+    expect(JSON.stringify(layout.expandedBottom)).toContain(
+      "Auth middleware refactored; 14/14 tests pass",
+    );
+
+    // Waiting child takes priority over row.summary so blockers stay visible without adding extra lines.
+    const waitingParent = row({
+      threadTitle: "Coordinator · T3 Code",
+      projectTitle: "T3 Code",
+      phase: "running",
+      status: "Working",
+      summary: "Reviewing worker PRs",
+      children: {
+        activeCount: 2,
+        titles: ["Worker A"],
+        waitingCount: 1,
+      },
+    });
+    const waitingLayout = render(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work in progress",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [waitingParent],
+      },
+      liveEnv,
+    );
+    const waitingBanner = JSON.stringify(waitingLayout.banner);
+    expect(waitingBanner).toContain("2 agents · 1 waiting · Worker A…");
+    expect(waitingBanner).not.toContain("Reviewing worker PRs");
+
+    // Stale Live Activity hides summary on in-flight rows while keeping it on completed rows.
+    const staleLayout = render(
+      {
+        title: "T3 Code",
+        subtitle: "",
+        activeCount: 1,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [row({ phase: "running", summary: "Old progress note" }), completedRow],
+      },
+      { ...liveEnv, isStale: true },
+    );
+    const staleBanner = JSON.stringify(staleLayout.banner);
+    expect(staleBanner).not.toContain("Old progress note");
+    expect(staleBanner).toContain("Auth middleware refactored; 14/14 tests pass");
+
+    // Home Screen widget renders summary in both medium and small families.
+    const mediumWidget = AgentActivityWidget(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work completed",
+        activeCount: 0,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [completedRow],
+      },
+      {
+        colorScheme: "dark",
+        widgetFamily: "systemMedium",
+        widgetRenderingMode: "fullColor",
+      } as never,
+    );
+    expect(JSON.stringify(mediumWidget)).toContain("Auth middleware refactored; 14/14 tests pass");
+
+    const smallWidget = AgentActivityWidget(
+      {
+        title: "T3 Code",
+        subtitle: "Agent work completed",
+        activeCount: 0,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        activities: [completedRow],
+      },
+      {
+        colorScheme: "dark",
+        widgetFamily: "systemSmall",
+        widgetRenderingMode: "fullColor",
+      } as never,
+    );
+    expect(JSON.stringify(smallWidget)).toContain(
+      "Done · Auth middleware refactored; 14/14 tests pass",
+    );
+  });
 });

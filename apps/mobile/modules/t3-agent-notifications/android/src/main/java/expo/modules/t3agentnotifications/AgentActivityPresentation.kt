@@ -20,7 +20,8 @@ internal data class ActivityRow(
   val title: String,
   val project: String,
   val children: ActivityChildren? = null,
-  val legacyChildren: String = ""
+  val legacyChildren: String = "",
+  val summary: String = ""
 )
 
 internal enum class ActivityPhase(
@@ -102,7 +103,8 @@ internal fun activityRows(data: Map<String, String>) = (0..4).mapNotNull {
       parts[1].take(120),
       parts[2].take(120),
       children,
-      if (children == null) data["activity_children_$it"]?.trim()?.take(180).orEmpty() else ""
+      if (children == null) data["activity_children_$it"]?.trim()?.take(180).orEmpty() else "",
+      data["activity_summary_$it"]?.trim()?.take(120).orEmpty()
     )
   }
 }
@@ -186,23 +188,36 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     hero == null -> legacyBody
     rows.size == 1 -> {
       val line = statusLine(context, hero.copy(title = hero.project), "")
-      val summary = formatChildrenSummary(context, hero)
-      if (summary.isBlank()) {
+      val childrenSummary = formatChildrenSummary(context, hero)
+      if (hero.summary.isBlank() && childrenSummary.isBlank()) {
         line
       } else {
-        SpannableStringBuilder(line)
-          .append("\n")
-          .append(childrenLine(context, summary, hero.children?.waitingCount ?: 0))
+        SpannableStringBuilder(line).apply {
+          if (hero.summary.isNotBlank()) {
+            append("\n")
+            append(summaryLine(context, hero.summary))
+          }
+          if (childrenSummary.isNotBlank()) {
+            append("\n")
+            append(childrenLine(context, childrenSummary, hero.children?.waitingCount ?: 0))
+          }
+        }
       }
     }
     else -> SpannableStringBuilder().apply {
       rows.forEachIndexed { index, row ->
         if (index > 0) append("\n")
         append(statusLine(context, row, row.project.takeUnless { singleProject }.orEmpty()))
-        val summary = formatChildrenSummary(context, row)
-        if (summary.isNotBlank()) {
+        val childrenSummary = formatChildrenSummary(context, row)
+        if (childrenSummary.isNotBlank() && (row.children?.waitingCount ?: 0) > 0) {
           append("\n")
-          append(childrenLine(context, summary, row.children?.waitingCount ?: 0))
+          append(childrenLine(context, childrenSummary, row.children?.waitingCount ?: 0))
+        } else if (row.summary.isNotBlank()) {
+          append("\n")
+          append(summaryLine(context, row.summary))
+        } else if (childrenSummary.isNotBlank()) {
+          append("\n")
+          append(childrenLine(context, childrenSummary, row.children?.waitingCount ?: 0))
         }
       }
     }
@@ -248,6 +263,9 @@ internal class ActivityPresentation(data: Map<String, String>, private val activ
     val color = if (waitingCount > 0) R.color.agent_activity_input else R.color.agent_activity_waiting
     return tinted(summary, ContextCompat.getColor(context, color))
   }
+
+  private fun summaryLine(context: Context, summary: String): CharSequence =
+    tinted(summary, ContextCompat.getColor(context, R.color.agent_activity_waiting))
 
   private fun statusLine(context: Context, row: ActivityRow, trailing: String): CharSequence =
     SpannableStringBuilder().apply {

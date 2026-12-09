@@ -63,6 +63,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ThreadNotificationSummaryService from "../projectHub/ThreadNotificationSummaryService.ts";
 import * as StateOwnership from "../environment/StateOwnership.ts";
 import { forkParked } from "../serverActivation.ts";
 
@@ -238,12 +239,17 @@ const RELAY_AGENT_ACTIVITY_STEADY_RETRY_DELAY_MS = 60_000;
 
 function sanitizeRelayAgentActivityState(
   state: RelayAgentActivityState | null,
+  options?: { readonly allowFailedDetail?: boolean },
 ): RelayAgentActivityState | null {
   if (state === null) {
     return null;
   }
   const { detail: _detail, children: rawChildren, ...rest } = state;
-  const detail = (state.phase === "failed" ? REDACTED_RELAY_AGENT_FAILURE_DETAIL : state.detail)
+  const detail = (
+    state.phase === "failed" && options?.allowFailedDetail !== true
+      ? REDACTED_RELAY_AGENT_FAILURE_DETAIL
+      : state.detail
+  )
     ?.trim()
     .slice(0, RELAY_AGENT_ACTIVITY_DETAIL_MAX_LENGTH)
     .trim();
@@ -515,6 +521,9 @@ export const make = Effect.gen(function* () {
   const projects = yield* ProjectService.ProjectService;
   const random = yield* SecureRandom.SecureRandom;
   const signingKey = yield* EnvironmentSigningKey;
+  const notificationSummaries = yield* Effect.serviceOption(
+    ThreadNotificationSummaryService.ThreadNotificationSummaryService,
+  );
   const scope = yield* Effect.scope;
   const startedAt = (yield* DateTime.now).epochMilliseconds;
   const catchUpRequests = yield* Queue.dropping<void>(1);
@@ -853,13 +862,76 @@ export const make = Effect.gen(function* () {
       ? yield* projects.getById(thread.value.projectId)
       : Option.none<Project>();
     const subagentAwareness = yield* currentSubagentAwarenessFor(threadId);
-    const snapshot = resolveAgentAwarenessRelayPublishSnapshot({
+    const readCompletedAssistantSummary = Effect.fnUntraced(function* (
+      awarenessThread: AgentAwarenessThread,
+    ) {
+      const records = yield* threads
+        .getThreadRecords(awarenessThread.id, ["messages"], {
+          messageRoles: ["assistant"],
+          ...(awarenessThread.latestRunId !== null
+            ? { messageRunIds: [awarenessThread.latestRunId] }
+            : {}),
+          recentMessageLimit: 3,
+        })
+        .pipe(
+          Effect.catchCauseIf(
+            (cause) => !Cause.hasInterruptsOnly(cause),
+            () => Effect.succeed(null),
+          ),
+        );
+      if (records === null) return null;
+      for (let index = records.messages.length - 1; index >= 0; index -= 1) {
+        const message = records.messages[index];
+        if (message === undefined || message.role !== "assistant") continue;
+        const summary = ThreadNotificationSummaryService.extractNotificationSummaryFromText(
+          message.text,
+        );
+        if (summary !== null) return summary;
+      }
+      return null;
+    });
+
+    const enrichStateWithSummary = Effect.fnUntraced(function* (
+      awarenessThread: Option.Option<AgentAwarenessThread>,
+      state: RelayAgentActivityState | null,
+    ) {
+      if (state === null || Option.isNone(awarenessThread)) return state;
+      const runId =
+        state.phase === "completed" || state.phase === "failed"
+          ? (awarenessThread.value.latestRunId ?? awarenessThread.value.activeRunId ?? null)
+          : (awarenessThread.value.activeRunId ?? awarenessThread.value.latestRunId ?? null);
+      const explicitSummary = Option.isSome(notificationSummaries)
+        ? yield* notificationSummaries.value.getSummary({
+            threadId: awarenessThread.value.id,
+            runId,
+          })
+        : null;
+      if (explicitSummary !== null) {
+        return sanitizeRelayAgentActivityState(
+          { ...state, detail: explicitSummary },
+          { allowFailedDetail: true },
+        );
+      }
+      if (state.phase === "completed") {
+        const fallbackSummary = yield* readCompletedAssistantSummary(awarenessThread.value);
+        if (fallbackSummary !== null) {
+          return sanitizeRelayAgentActivityState({ ...state, detail: fallbackSummary });
+        }
+      }
+      return state;
+    });
+
+    const rawSnapshot = resolveAgentAwarenessRelayPublishSnapshot({
       environmentId,
       thread,
       project,
       pendingSubagentRequest: subagentAwareness.pendingRequest,
       children: subagentAwareness.children,
     });
+    const snapshot = {
+      ...rawSnapshot,
+      state: yield* enrichStateWithSummary(thread, rawSnapshot.state),
+    };
     if (released) {
       // The relay still shows the owner's row: live work replaces it, and anything else clears it
       // without alerting a completion the owner already reported.
@@ -951,7 +1023,8 @@ export const make = Effect.gen(function* () {
             })
           : null;
       if (unsettled?.state?.phase === "completed") {
-        const completion = unsettled.state;
+        const completion =
+          (yield* enrichStateWithSummary(thread, unsettled.state)) ?? unsettled.state;
         yield* publishState({
           projectId: unsettled.projectId,
           state: completion,
@@ -1389,6 +1462,11 @@ export const make = Effect.gen(function* () {
       yield* forkParked(
         Stream.runForEach(threads.streamDomainEvents, (event) => {
           const threadId = eventThreadId(event);
+          if (event.type === "thread.deleted" && Option.isSome(notificationSummaries)) {
+            return notificationSummaries.value
+              .clearThread(threadId)
+              .pipe(Effect.andThen(enqueueThreadPublish(threadId)));
+          }
           if (!shouldPublishAgentAwarenessEvent(event)) {
             return Effect.void;
           }
@@ -1398,6 +1476,13 @@ export const make = Effect.gen(function* () {
           }).pipe(Effect.andThen(enqueueThreadPublish(threadId)));
         }),
       );
+      if (Option.isSome(notificationSummaries)) {
+        yield* forkParked(
+          Stream.runForEach(notificationSummaries.value.changes, (threadId) =>
+            enqueueThreadPublish(threadId),
+          ),
+        );
+      }
     },
   );
 

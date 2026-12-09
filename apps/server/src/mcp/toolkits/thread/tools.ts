@@ -22,6 +22,7 @@ import {
   ProjectId,
   clampedPositiveInt,
 } from "@t3tools/contracts";
+import { MAX_RELAY_SUMMARY_TEXT_LENGTH } from "@t3tools/contracts/relay";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Schema from "effect/Schema";
 import { McpSchema, Tool, Toolkit } from "effect/ai";
@@ -279,6 +280,33 @@ const SubmitOutputTool = Tool.make("t3_submit_output", {
   .annotate(Tool.Destructive, false)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
+const ThreadNotifyTool = Tool.make("t3_thread_notify", {
+  description:
+    "Set a short plain-text summary (1–120 chars) shown in push notifications and Live Activities for this run.",
+  parameters: Schema.Struct({
+    summary: Schema.String.check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(MAX_RELAY_SUMMARY_TEXT_LENGTH),
+    ).annotate({ description: "Plain-text single-line status or completion summary." }),
+  }),
+  success: Schema.Struct({
+    ok: Schema.Literal(true),
+    summary: Schema.String,
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [
+    McpInvocationContext.McpInvocationContext,
+    ThreadManagementService.ThreadManagementService,
+  ],
+})
+  .annotate(Tool.Title, "Set notification summary")
+  .annotate(Tool.Readonly, true)
+  .annotate(Tool.Destructive, false)
+  .annotate(Tool.Idempotent, true)
+  .annotate(Tool.OpenWorld, false)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+
 export const ThreadToolkit = Toolkit.make(
   ScheduledTaskRunTool,
   ThreadSearchTool,
@@ -289,4 +317,5 @@ export const ThreadToolkit = Toolkit.make(
   PendingRequestTool,
   QueueTool,
   SubmitOutputTool,
+  ThreadNotifyTool,
 );

@@ -5,6 +5,7 @@ import type {
 } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
+import { formatActivityNotificationBody } from "./agentActivityPayloads.ts";
 
 export interface AgentActivityAlert {
   readonly title: string;
@@ -50,6 +51,18 @@ export function rowChildrenChanged(
   );
   return nextAggregate.activities.some(
     (row) => previousChildren.get(rowKey(row)) !== JSON.stringify(row.children ?? null),
+  );
+}
+
+export function rowSummaryChanged(
+  previousAggregate: RelayAgentActivityAggregateState,
+  nextAggregate: RelayAgentActivityAggregateState,
+): boolean {
+  const previousSummaries = new Map(
+    previousAggregate.activities.map((row) => [rowKey(row), row.summary ?? null]),
+  );
+  return nextAggregate.activities.some(
+    (row) => previousSummaries.get(rowKey(row)) !== (row.summary ?? null),
   );
 }
 
@@ -152,7 +165,7 @@ export function alertForActivityRows(
   const first = rows[0];
   if (!first) return null;
   if (rows.length === 1) {
-    return { title: first.threadTitle, body: `${first.status}: ${first.projectTitle}` };
+    return { title: first.threadTitle, body: formatActivityNotificationBody(first) };
   }
   return {
     title: `${rows.length} agents ${isAttentionPhase(first.phase) ? "need attention" : "finished"}`,

@@ -48,6 +48,7 @@ export interface AgentActivityRowProps {
   readonly modelTitle: string;
   readonly phase: AgentActivityPhase;
   readonly status: string;
+  readonly summary?: string;
   readonly updatedAt: string;
   readonly deepLink: string;
   readonly children?: AgentActivityChildrenProps;
@@ -306,8 +307,17 @@ function AgentActivity(
       ? row.children
       : null;
 
+  const rowSummaryOf = (row: AgentActivityRowProps): string | null => {
+    if (environment.isStale && row.phase !== "completed" && row.phase !== "failed") {
+      return null;
+    }
+    const trimmed = row.summary?.trim();
+    return trimmed ? trimmed : null;
+  };
+
   const renderCompactRow = (row: AgentActivityRowProps) => {
     const rowChildren = activeChildrenOf(row);
+    const rowSummary = rowSummaryOf(row);
     const header = (
       <HStack spacing={7} alignment="center">
         <Text
@@ -335,24 +345,37 @@ function AgentActivity(
         </Text>
       </HStack>
     );
-    if (!rowChildren) return header;
+    const showWaitingChildren = rowChildren !== null && rowChildren.waitingCount > 0;
+    const secondary = showWaitingChildren ? (
+      <Text
+        modifiers={[
+          font({ weight: "medium", size: 11 }),
+          foregroundStyle(phaseTint("waiting_for_input")),
+          lineLimit(1),
+        ]}
+      >
+        {formatChildrenSummary(rowChildren)}
+      </Text>
+    ) : rowSummary !== null ? (
+      <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
+        {rowSummary}
+      </Text>
+    ) : rowChildren !== null ? (
+      <Text
+        modifiers={[
+          font({ weight: "regular", size: 11 }),
+          foregroundStyle(secondaryForeground),
+          lineLimit(1),
+        ]}
+      >
+        {formatChildrenSummary(rowChildren)}
+      </Text>
+    ) : null;
+    if (!secondary) return header;
     return (
       <VStack alignment="leading" spacing={2}>
         {header}
-        <Text
-          modifiers={[
-            font({
-              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
-              size: 11,
-            }),
-            foregroundStyle(
-              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
-            ),
-            lineLimit(1),
-          ]}
-        >
-          {formatChildrenSummary(rowChildren)}
-        </Text>
+        {secondary}
       </VStack>
     );
   };
@@ -461,18 +484,27 @@ function AgentActivity(
                 {row0.status}
               </Text>
             </HStack>
-            {activeChildrenOf(row0) ? (
+            {activeChildrenOf(row0) && activeChildrenOf(row0)!.waitingCount > 0 ? (
               <Text
                 modifiers={[
-                  font({
-                    weight: activeChildrenOf(row0)!.waitingCount > 0 ? "medium" : "regular",
-                    size: 10,
-                  }),
-                  foregroundStyle(
-                    activeChildrenOf(row0)!.waitingCount > 0
-                      ? phaseTint("waiting_for_input")
-                      : secondaryForeground,
-                  ),
+                  font({ weight: "medium", size: 10 }),
+                  foregroundStyle(phaseTint("waiting_for_input")),
+                  lineLimit(1),
+                ]}
+              >
+                {formatChildrenSummary(activeChildrenOf(row0)!)}
+              </Text>
+            ) : rowSummaryOf(row0) ? (
+              <Text
+                modifiers={[font({ size: 10 }), foregroundStyle(secondaryForeground), lineLimit(1)]}
+              >
+                {rowSummaryOf(row0)}
+              </Text>
+            ) : activeChildrenOf(row0) ? (
+              <Text
+                modifiers={[
+                  font({ weight: "regular", size: 10 }),
+                  foregroundStyle(secondaryForeground),
                   lineLimit(1),
                 ]}
               >

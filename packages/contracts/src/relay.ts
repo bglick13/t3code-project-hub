@@ -335,6 +335,9 @@ export const RelayAgentActivityAggregateRow = Schema.Struct({
   modelTitle: TrimmedNonEmptyString,
   phase: RelayAgentAwarenessPhase,
   status: TrimmedNonEmptyString,
+  summary: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_RELAY_SUMMARY_TEXT_LENGTH)),
+  ),
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
   children: Schema.optional(RelayAgentActivityChildrenSummary),

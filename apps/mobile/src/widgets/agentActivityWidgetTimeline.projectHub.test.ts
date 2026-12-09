@@ -68,4 +68,28 @@ describe("agentActivityWidgetTimeline", () => {
     expect(timeline[0]?.props.activities[0]?.children).toEqual(withChildren.children);
     expect(timeline[1]?.props.activities[0]?.children).toBeUndefined();
   });
+
+  it("passes row.summary through to live timeline entries and strips it only on stale in-flight rows", () => {
+    const runningRow: Row = {
+      ...row("running", "Working"),
+      summary: "Running step 2/4",
+    };
+    const completedRow: Row = {
+      ...row("completed", "Done"),
+      summary: "Auth middleware refactored; 14/14 tests pass",
+    };
+    const timeline = agentActivityWidgetTimeline(
+      { kind: "snapshot", aggregate: aggregate([runningRow, completedRow]) },
+      now,
+    );
+    expect(timeline).toHaveLength(2);
+    expect(timeline[0]?.props.activities[0]?.summary).toBe("Running step 2/4");
+    expect(timeline[0]?.props.activities[1]?.summary).toBe(
+      "Auth middleware refactored; 14/14 tests pass",
+    );
+    expect(timeline[1]?.props.activities[0]?.summary).toBeUndefined();
+    expect(timeline[1]?.props.activities[1]?.summary).toBe(
+      "Auth middleware refactored; 14/14 tests pass",
+    );
+  });
 });

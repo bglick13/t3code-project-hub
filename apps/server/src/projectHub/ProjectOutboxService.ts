@@ -344,6 +344,7 @@ export interface OutboxFlushResult {
 export interface UnreadAttentionLead {
   readonly id: string;
   readonly title: string;
+  readonly body: string;
   readonly failure: boolean;
   readonly sentAt: string;
   /** Present only while the lead is an unanswered question. */
@@ -1722,13 +1723,14 @@ const make = Effect.gen(function* () {
     const rows = yield* db.sql<{
       readonly id: string;
       readonly title: string;
+      readonly body: string;
       readonly failure: number;
       readonly sent_at: string;
       readonly options_json: string | null;
       readonly answered_at: string | null;
       readonly answer_revision: number | null;
     }>`
-      SELECT id, title, options_json, answered_at, answer_revision,
+      SELECT id, title, body, options_json, answered_at, answer_revision,
         COALESCE(delivered_at, created_at) AS sent_at,
         (substr(id, 1, ${idPrefix.length}) = ${idPrefix}
           OR substr(COALESCE(dedupe_key, ''), 1, ${dedupeKeyPrefix.length}) = ${dedupeKeyPrefix})
@@ -1751,6 +1753,7 @@ const make = Effect.gen(function* () {
     return {
       id: row.id,
       title: row.title,
+      body: row.body,
       failure: Number(row.failure) === 1,
       sentAt: row.sent_at,
       question:

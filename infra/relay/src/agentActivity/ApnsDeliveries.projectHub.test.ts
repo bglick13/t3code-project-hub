@@ -23,6 +23,9 @@ import * as RelayConfiguration from "../Config.ts";
 import * as ApnsDeliveryQueue from "./ApnsDeliveryQueue.ts";
 import * as AgentActivityRows from "./AgentActivityRows.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
+import { alertForActivityRows } from "./agentActivityAlerts.ts";
+import { aggregateRowForState, meaningfulActivitySummary } from "./agentActivityAggregate.ts";
+import { notificationForActivity, withActivityActions } from "./agentActivityPayloads.ts";
 import * as ApnsClient from "./ApnsClient.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
 
@@ -291,7 +294,7 @@ describe("Outbox choice pushes", () => {
       });
 
       const notification = queuedJobs[0]?.payload.notification;
-      expect(notification?.body).toBe("Input: Project");
+      expect(notification?.body).toBe("Input · Project · Ship the release today?");
       expect(notification?.actionIds).toBeUndefined();
       expect(notification?.actionTarget).toBeUndefined();
     }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
@@ -711,6 +714,109 @@ describe("Outbox choice pushes", () => {
         });
         expect(queuedJobs).toHaveLength(1);
         expect(queuedJobs[0]?.payload.alert).toEqual({ title: "Thread", body: "Input: Project" });
+      }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+    },
+  );
+
+  it("filters generic boilerplate and formats rich single-row notifications while preserving choice buttons", () => {
+    // Boilerplate states produce no summary and keep legacy "${status}: ${projectTitle}" copy.
+    const genericCompleted: RelayAgentActivityState = {
+      ...state,
+      phase: "completed",
+      headline: "Agent finished",
+      detail: "Review the completed task.",
+    };
+    expect(meaningfulActivitySummary(genericCompleted)).toBeUndefined();
+    const genericRow = aggregateRowForState(genericCompleted);
+    expect(genericRow.summary).toBeUndefined();
+    expect(notificationForActivity(genericRow).body).toBe("Done: Project");
+    expect(alertForActivityRows([genericRow])).toEqual({ title: "Thread", body: "Done: Project" });
+
+    // Regular thread with explicit/fallback completion summary formats cleanly with project name.
+    const richCompleted: RelayAgentActivityState = {
+      ...state,
+      threadTitle: "Refactor auth",
+      projectTitle: "T3 Code",
+      phase: "completed",
+      headline: "Agent finished",
+      detail: "Auth middleware refactored; 14/14 tests pass",
+    };
+    const richRow = aggregateRowForState(richCompleted);
+    expect(richRow.summary).toBe("Auth middleware refactored; 14/14 tests pass");
+    expect(notificationForActivity(richRow).body).toBe(
+      "T3 Code · Auth middleware refactored; 14/14 tests pass",
+    );
+    expect(alertForActivityRows([richRow])).toEqual({
+      title: "Refactor auth",
+      body: "T3 Code · Auth middleware refactored; 14/14 tests pass",
+    });
+
+    // Coordinator Outbox non-option alert combines headline + detail without repeating project name.
+    const coordinatorOutbox: RelayAgentActivityState = {
+      ...state,
+      threadTitle: "Coordinator · T3 Code",
+      projectTitle: "T3 Code",
+      phase: "waiting_for_input",
+      headline: "Release .33 ready",
+      detail: "All 9 checks passed on fork/main.",
+    };
+    const outboxRow = aggregateRowForState(coordinatorOutbox);
+    expect(outboxRow.summary).toBe("Release .33 ready: All 9 checks passed on fork/main.");
+    expect(notificationForActivity(outboxRow).body).toBe(
+      "Release .33 ready: All 9 checks passed on fork/main.",
+    );
+
+    // Coordinator completed with explicit t3_thread_notify includes Done status without duplicating project name.
+    const coordinatorDone = aggregateRowForState({
+      ...coordinatorOutbox,
+      phase: "completed",
+      headline: "Agent finished",
+      detail: "Deployed release .33",
+    });
+    expect(notificationForActivity(coordinatorDone).body).toBe("Done · Deployed release .33");
+
+    // 1-tap choice button body matching stays 100% unchanged even when state.detail is present.
+    const choiceWithDetail: RelayAgentActivityState = {
+      ...choiceState,
+      detail: "Extra context from Outbox body",
+    };
+    const plain = notificationForActivity(aggregateRowForState(choiceWithDetail));
+    const actionable = withActivityActions(plain, choiceWithDetail, choiceState.environmentId);
+    expect(actionable.body).toBe(
+      "Ship the release today?\nA. Yes, ship it\nB. Wait for review\nC. No",
+    );
+  });
+
+  it.effect(
+    "updates Live Activity immediately when row summary changes within the 15-second throttle window",
+    () => {
+      const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+      const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+      const withSummary: RelayAgentActivityAggregateState = {
+        ...aggregate,
+        activities: [
+          {
+            ...aggregate.activities[0]!,
+            summary: "Migrating 42k rows; step 2/4",
+          },
+        ],
+      };
+      return Effect.gen(function* () {
+        const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+        yield* deliveries.sendForTarget({
+          target: {
+            ...target,
+            last_aggregate_json: JSON.stringify(aggregate),
+            last_live_activity_delivery_at: "1970-01-01T00:00:00.000Z",
+          },
+          aggregate: withSummary,
+          state: { ...state, detail: "Migrating 42k rows; step 2/4" },
+          nowMs: 2_000,
+        });
+        expect(queuedJobs).toHaveLength(1);
+        expect(queuedJobs[0]?.payload.aggregate?.activities[0]?.summary).toBe(
+          "Migrating 42k rows; step 2/4",
+        );
       }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
     },
   );

@@ -195,8 +195,15 @@ export function AgentActivityWidget(
       ? row.children
       : null;
 
+  const rowSummaryOf = (row: AgentActivityRowProps): string | null => {
+    if (row.phase === "stale") return null;
+    const trimmed = row.summary?.trim();
+    return trimmed ? trimmed : null;
+  };
+
   const renderRow = (row: AgentActivityRowProps, key: string) => {
     const rowChildren = activeChildrenOf(row);
+    const rowSummary = rowSummaryOf(row);
     if (small || accessory) {
       return (
         <VStack key={key} alignment="leading" spacing={1}>
@@ -216,13 +223,43 @@ export function AgentActivityWidget(
               lineLimit(1),
             ]}
           >
-            {rowChildren ? `${row.status} · ${formatChildrenPrefix(rowChildren)}` : row.status}
+            {rowChildren
+              ? `${row.status} · ${formatChildrenPrefix(rowChildren)}`
+              : rowSummary
+                ? `${row.status} · ${rowSummary}`
+                : row.status}
           </Text>
         </VStack>
       );
     }
+    const showWaitingChildren = rowChildren !== null && rowChildren.waitingCount > 0;
+    const secondary = showWaitingChildren ? (
+      <Text
+        modifiers={[
+          font({ weight: "medium", size: 11 }),
+          foregroundStyle(phaseTint("waiting_for_input")),
+          lineLimit(1),
+        ]}
+      >
+        {formatChildrenSummary(rowChildren)}
+      </Text>
+    ) : rowSummary !== null ? (
+      <Text modifiers={[font({ size: 11 }), foregroundStyle(secondaryForeground), lineLimit(1)]}>
+        {rowSummary}
+      </Text>
+    ) : rowChildren !== null ? (
+      <Text
+        modifiers={[
+          font({ weight: "regular", size: 11 }),
+          foregroundStyle(secondaryForeground),
+          lineLimit(1),
+        ]}
+      >
+        {formatChildrenSummary(rowChildren)}
+      </Text>
+    ) : null;
     const header = (
-      <HStack key={rowChildren ? undefined : key} spacing={7} alignment="center">
+      <HStack key={secondary ? undefined : key} spacing={7} alignment="center">
         <Text
           modifiers={[
             font({ weight: "semibold", size: 13 }),
@@ -247,24 +284,11 @@ export function AgentActivityWidget(
         </Text>
       </HStack>
     );
-    if (!rowChildren) return header;
+    if (!secondary) return header;
     return (
       <VStack key={key} alignment="leading" spacing={2}>
         {header}
-        <Text
-          modifiers={[
-            font({
-              weight: rowChildren.waitingCount > 0 ? "medium" : "regular",
-              size: 11,
-            }),
-            foregroundStyle(
-              rowChildren.waitingCount > 0 ? phaseTint("waiting_for_input") : secondaryForeground,
-            ),
-            lineLimit(1),
-          ]}
-        >
-          {formatChildrenSummary(rowChildren)}
-        </Text>
+        {secondary}
       </VStack>
     );
   };

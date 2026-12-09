@@ -295,7 +295,7 @@ export function agentActivityWidgetTimeline(
     ...props,
     activities: props.activities.map((row) => {
       if (row.phase === "completed" || row.phase === "failed") return row;
-      const { children: _children, ...rest } = row;
+      const { children: _children, summary: _summary, ...rest } = row;
       return { ...rest, phase: "stale", status: resolve(msg("Out of date")) };
     }),
   };

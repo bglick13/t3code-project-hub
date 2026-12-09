@@ -8,6 +8,7 @@ import {
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
 
@@ -15,6 +16,7 @@ import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import {
   dispatchFailure,
+  loadCaller,
   newCommandId,
   readCaller,
   readThread,
@@ -22,6 +24,7 @@ import {
 } from "../../threadAccess.ts";
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
+import * as ThreadNotificationSummaryService from "../../../projectHub/ThreadNotificationSummaryService.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
@@ -126,7 +129,7 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-export const layer = McpToolAccess.toLayer(ThreadToolkit, {
+const staticHandlers = {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
       const scheduler = yield* ScheduledTasks.ScheduledTaskService;
@@ -505,4 +508,40 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-});
+} satisfies Omit<McpToolAccess.Handlers<typeof ThreadToolkit.tools>, "t3_thread_notify">;
+
+export const layer = McpToolAccess.toLayer(
+  ThreadToolkit,
+  Effect.gen(function* () {
+    const notificationSummaries = yield* Effect.serviceOption(
+      ThreadNotificationSummaryService.ThreadNotificationSummaryService,
+    );
+    return {
+      ...staticHandlers,
+      t3_thread_notify: McpToolAccess.actsAsCaller((input) =>
+        Effect.gen(function* () {
+          const { scope, caller } = yield* loadCaller();
+          if (scope.thread === undefined || caller === undefined) return yield* unavailable();
+          const summary = ThreadNotificationSummaryService.normalizeNotificationSummary(
+            input.summary,
+          );
+          if (summary === null) {
+            return yield* new OrchestratorMcpFailure({
+              code: "invalid_request",
+              message: "summary must contain non-whitespace text.",
+            });
+          }
+          const runId = caller.activeRunId ?? caller.latestRunId ?? null;
+          if (Option.isSome(notificationSummaries)) {
+            yield* notificationSummaries.value.setSummary({
+              threadId: scope.thread.threadId,
+              runId,
+              summary,
+            });
+          }
+          return { ok: true as const, summary };
+        }),
+      ),
+    };
+  }),
+);

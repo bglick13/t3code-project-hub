@@ -1,4 +1,5 @@
 import type {
+  RelayAgentActivityAggregateRow,
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
@@ -8,8 +9,61 @@ import {
   isExpiredAgentActivityState,
   isTerminalPhase,
   MAX_ACTIVITY_ROWS,
+  MAX_SUMMARY_TEXT_LENGTH,
   sanitizeAgentActivityAggregateState,
+  stripControlCharacters,
+  truncateText,
 } from "./agentActivityPayloads.ts";
+
+const GENERIC_ACTIVITY_TEXTS = new Set([
+  "starting",
+  "running",
+  "working",
+  "connecting",
+  "waiting",
+  "approval",
+  "input",
+  "done",
+  "failed",
+  "starting agent",
+  "agent is working",
+  "approval needed",
+  "waiting for input",
+  "agent finished",
+  "agent failed",
+  "update delayed",
+  "review the completed task.",
+  "the agent run failed.",
+  "coordinator is working",
+  "coordinator needs you",
+  "coordinator failed",
+]);
+
+function normalizeMeaningfulText(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const cleaned = stripControlCharacters(value).replace(/\s+/g, " ").trim();
+  if (cleaned.length === 0) return undefined;
+  if (GENERIC_ACTIVITY_TEXTS.has(cleaned.toLowerCase())) return undefined;
+  return cleaned;
+}
+
+export function meaningfulActivitySummary(state: RelayAgentActivityState): string | undefined {
+  const headline = normalizeMeaningfulText(state.headline);
+  const detail = normalizeMeaningfulText(state.detail);
+  if (headline !== undefined && detail !== undefined) {
+    const lowerHeadline = headline.toLowerCase();
+    const lowerDetail = detail.toLowerCase();
+    if (lowerDetail === lowerHeadline || lowerDetail.startsWith(lowerHeadline)) {
+      return truncateText(detail, MAX_SUMMARY_TEXT_LENGTH);
+    }
+    if (lowerHeadline.startsWith(lowerDetail)) {
+      return truncateText(headline, MAX_SUMMARY_TEXT_LENGTH);
+    }
+    return truncateText(`${headline}: ${detail}`, MAX_SUMMARY_TEXT_LENGTH);
+  }
+  const single = detail ?? headline;
+  return single === undefined ? undefined : truncateText(single, MAX_SUMMARY_TEXT_LENGTH);
+}
 
 export function statusForPhase(phase: RelayAgentActivityState["phase"]): string {
   switch (phase) {
@@ -31,7 +85,10 @@ export function statusForPhase(phase: RelayAgentActivityState["phase"]): string 
   }
 }
 
-function aggregateRowForState(state: RelayAgentActivityState) {
+export function aggregateRowForState(
+  state: RelayAgentActivityState,
+): RelayAgentActivityAggregateRow {
+  const summary = meaningfulActivitySummary(state);
   return {
     environmentId: state.environmentId,
     threadId: state.threadId,
@@ -40,6 +97,7 @@ function aggregateRowForState(state: RelayAgentActivityState) {
     modelTitle: state.modelTitle,
     phase: state.phase,
     status: statusForPhase(state.phase),
+    ...(summary === undefined ? {} : { summary }),
     updatedAt: state.updatedAt,
     deepLink: state.deepLink,
     ...(state.children === undefined ? {} : { children: state.children }),

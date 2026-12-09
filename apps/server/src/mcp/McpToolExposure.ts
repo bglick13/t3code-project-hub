@@ -86,6 +86,16 @@ const TOOL_SEARCH_KEYWORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   project_memory: ["memory", "memories", "instructions", "facts", "habit", "habits", "hub"],
   project_artifact: ["artifact", "artifacts", "doc", "docs", "spec", "hub"],
+  t3_thread_notify: [
+    "notify",
+    "notification",
+    "notifications",
+    "summary",
+    "live",
+    "activity",
+    "status",
+    "push",
+  ],
 };
 
 const score = (
