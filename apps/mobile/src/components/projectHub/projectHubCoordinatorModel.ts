@@ -2,6 +2,7 @@ import type {
   ModelSelection,
   ProjectHubCoordinatorSessionState,
   ProjectHubUpdateConfigInput,
+  ProjectHubWorkerModelPreferences,
   ProjectId,
   ProviderOptionDescriptor,
   ProviderOptionSelection,
@@ -126,6 +127,34 @@ export function buildCoordinatorModelUpdateInput(input: {
   return {
     projectId: input.projectId,
     coordinatorModelSelection: input.nextSelection,
+  };
+}
+
+export type WorkerModelRole = keyof ProjectHubWorkerModelPreferences;
+
+export function shouldSkipWorkerModelSave(input: {
+  readonly currentSelection: ModelSelection | null;
+  readonly nextSelection: ModelSelection | null;
+}): boolean {
+  if (input.currentSelection === null && input.nextSelection === null) {
+    return true;
+  }
+  if (input.currentSelection === null || input.nextSelection === null) {
+    return false;
+  }
+  return modelSelectionsEqual(input.currentSelection, input.nextSelection);
+}
+
+export function buildWorkerModelUpdateInput(input: {
+  readonly projectId: ProjectId;
+  readonly role: WorkerModelRole;
+  readonly nextSelection: ModelSelection | null;
+}): ProjectHubUpdateConfigInput {
+  return {
+    projectId: input.projectId,
+    workerModelPreferences: {
+      [input.role]: input.nextSelection,
+    },
   };
 }
 

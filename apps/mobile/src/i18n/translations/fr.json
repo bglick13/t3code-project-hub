@@ -14648,7 +14648,6 @@
   "f5b66c481aa3e4df": "Modifier",
   "964040c902da6728": "Aucun objectif de projet défini pour l’instant.",
   "d5b2b4436d9f0f28": "Modèle du coordinateur",
-  "e10760e1963552d1": "Modèle principal pour les sessions et rotations du coordinateur. Laissez vide pour hériter du modèle par défaut du projet.",
   "2c2b437431e4cd1d": "Aucun fournisseur disponible",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -15460,5 +15459,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Boîte de réception"
+  "738301b39ab9ba3d": "Boîte de réception",
+  "39b06a0460b6edd0": ["Suggérée ", ["when"]],
+  "19e34a73a5f58f85": ["Suggérée ", ["when"], " · Confirmée ", ["confirmed"]],
+  "03eabc5baaf1a961": "Modèles des workers",
+  "aaff08fc91ae1f37": "Worker d'implémentation",
+  "f47505df73a16fe2": "Modèle par défaut pour les workers d'implémentation, de recherche, de conception et de test. Laissez vide pour hériter du modèle par défaut du coordinateur ou du projet.",
+  "61eb7815fcd803d7": "Modèle de worker d'implémentation",
+  "0ac853c0d64d0a26": "Réinitialiser le modèle de worker d'implémentation par défaut",
+  "2aca77a5e7de6bd3": "Hériter du modèle par défaut du coordinateur ou du projet.",
+  "c5a8cffa14921ade": "Worker de revue de code",
+  "84b78f043d0b273a": "Modèle pour les workers indépendants de revue de code. Laissez vide pour hériter du modèle d'implémentation ou du projet.",
+  "048a5828b97170cd": "Modèle de worker de revue de code",
+  "ccfd9b2049412cdf": "Réinitialiser le modèle de worker de revue de code par défaut",
+  "dfaedf8425e490ed": "Hériter du modèle par défaut d'implémentation ou du projet.",
+  "b1793074bd491e53": "Échec de la mise à jour des préférences de modèles des workers",
+  "96d9fafdf9f2430a": "Modèle principal pour les sessions et rotations du coordinateur. Laissez vide pour hériter du modèle par défaut du projet.",
+  "d44c5eca3d8f6254": "Réinitialiser le modèle du coordinateur par défaut",
+  "bab6afe7e59c5936": "Hériter par défaut"
 }

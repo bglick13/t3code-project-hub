@@ -43,7 +43,12 @@ import {
   reduceMemorySearchStart,
   reduceMemorySearchSuccess,
 } from "./projectHubRequestState";
-import { formatByteSize, formatHubTimestamp } from "./projectHubUtils";
+import {
+  formatByteSize,
+  formatHubTimestamp,
+  formatHubTimestampWithDate,
+  isHabitReconfirmedAfterCreation,
+} from "./projectHubUtils";
 
 export function ProjectHubMemoryTab(props: {
   readonly environmentId: EnvironmentId;
@@ -590,104 +595,129 @@ export function ProjectHubMemoryTab(props: {
                   </T>
                 </Text>
               ) : (
-                visibleHabits.map((habit) => (
-                  <View
-                    key={habit.id}
-                    className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
-                  >
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                        {habit.title}
+                visibleHabits.map((habit) => {
+                  const suggestedWhen = formatHubTimestampWithDate(habit.createdAt, resolveMessage);
+                  const showConfirmed = isHabitReconfirmedAfterCreation(
+                    habit.createdAt,
+                    habit.lastConfirmedAt,
+                  );
+                  const suggestedTimestampLabel = suggestedWhen
+                    ? showConfirmed
+                      ? gt`Suggested ${{ when: suggestedWhen }} · Confirmed ${{ confirmed: formatHubTimestamp(habit.lastConfirmedAt, resolveMessage) }}`
+                      : gt`Suggested ${{ when: suggestedWhen }}`
+                    : null;
+                  return (
+                    <View
+                      key={habit.id}
+                      className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                    >
+                      <View className="flex-row flex-wrap items-center gap-1.5">
+                        <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                          {habit.title}
+                        </Text>
+                        {habit.status === "stale" ? (
+                          <View className="rounded-full bg-warning px-2 py-0.5">
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-warning-foreground"
+                            >
+                              {habit.staleReason === "model_changed" ? (
+                                <T>Stale · model changed</T>
+                              ) : (
+                                <T>Stale · inactive</T>
+                              )}
+                            </Text>
+                          </View>
+                        ) : habit.status === "active" ? (
+                          <View className="rounded-full bg-subtle px-2 py-0.5">
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-foreground-muted"
+                            >
+                              <T>Suggested</T>
+                            </Text>
+                          </View>
+                        ) : (
+                          <View className="rounded-full bg-subtle px-2 py-0.5">
+                            <Text
+                              textRole="micro"
+                              className="font-t3-semibold text-foreground-muted"
+                            >
+                              <T>Dismissed</T>
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+
+                      <View className="flex-row flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <Text textRole="caption" className="text-foreground-muted">
+                          {habit.sourceModelKey
+                            ? `${formatHabitSourceLabel(habit.source)} · ${habit.sourceModelKey}`
+                            : formatHabitSourceLabel(habit.source)}
+                        </Text>
+                        {suggestedTimestampLabel ? (
+                          <Text textRole="caption" className="text-foreground-muted">
+                            {suggestedTimestampLabel}
+                          </Text>
+                        ) : null}
+                      </View>
+
+                      <Text textRole="footnote" className="text-foreground">
+                        {habit.ruleText}
                       </Text>
-                      {habit.status === "stale" ? (
-                        <View className="rounded-full bg-warning px-2 py-0.5">
-                          <Text
-                            textRole="micro"
-                            className="font-t3-semibold text-warning-foreground"
-                          >
-                            {habit.staleReason === "model_changed" ? (
-                              <T>Stale · model changed</T>
-                            ) : (
-                              <T>Stale · inactive</T>
-                            )}
-                          </Text>
-                        </View>
-                      ) : habit.status === "active" ? (
-                        <View className="rounded-full bg-subtle px-2 py-0.5">
-                          <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                            <T>Suggested</T>
-                          </Text>
-                        </View>
-                      ) : (
-                        <View className="rounded-full bg-subtle px-2 py-0.5">
-                          <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                            <T>Dismissed</T>
-                          </Text>
-                        </View>
-                      )}
+
+                      {habit.rationale ? (
+                        <Text textRole="caption" className="text-foreground-muted">
+                          {habit.rationale}
+                        </Text>
+                      ) : null}
+
+                      <View className="flex-row flex-wrap items-center gap-1.5">
+                        {habit.status === "dismissed" ? (
+                          canRestoreHabit ? (
+                            <Chip
+                              label={gt`Restore`}
+                              icon="arrow.uturn.backward"
+                              size="small"
+                              disabled={habitsBusy}
+                              onPress={() => void handleRestoreHabit(habit)}
+                            />
+                          ) : null
+                        ) : (
+                          <>
+                            {canPromoteHabit ? (
+                              <Chip
+                                label={gt`Approve`}
+                                icon="checkmark.circle"
+                                size="small"
+                                disabled={habitsBusy}
+                                onPress={() => void handlePromoteHabit(habit)}
+                              />
+                            ) : null}
+                            {habit.status === "stale" && canKeepHabit ? (
+                              <Chip
+                                label={gt`Keep`}
+                                icon="checkmark"
+                                size="small"
+                                disabled={habitsBusy}
+                                onPress={() => void handleKeepHabit(habit)}
+                              />
+                            ) : null}
+                            {canDismissHabit ? (
+                              <Chip
+                                label={gt`Dismiss`}
+                                icon="xmark"
+                                size="small"
+                                disabled={habitsBusy}
+                                onPress={() => void handleDismissHabit(habit)}
+                              />
+                            ) : null}
+                          </>
+                        )}
+                      </View>
                     </View>
-
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {habit.sourceModelKey
-                        ? `${formatHabitSourceLabel(habit.source)} · ${habit.sourceModelKey}`
-                        : formatHabitSourceLabel(habit.source)}
-                    </Text>
-
-                    <Text textRole="footnote" className="text-foreground">
-                      {habit.ruleText}
-                    </Text>
-
-                    {habit.rationale ? (
-                      <Text textRole="caption" className="text-foreground-muted">
-                        {habit.rationale}
-                      </Text>
-                    ) : null}
-
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      {habit.status === "dismissed" ? (
-                        canRestoreHabit ? (
-                          <Chip
-                            label={gt`Restore`}
-                            icon="arrow.uturn.backward"
-                            size="small"
-                            disabled={habitsBusy}
-                            onPress={() => void handleRestoreHabit(habit)}
-                          />
-                        ) : null
-                      ) : (
-                        <>
-                          {canPromoteHabit ? (
-                            <Chip
-                              label={gt`Approve`}
-                              icon="checkmark.circle"
-                              size="small"
-                              disabled={habitsBusy}
-                              onPress={() => void handlePromoteHabit(habit)}
-                            />
-                          ) : null}
-                          {habit.status === "stale" && canKeepHabit ? (
-                            <Chip
-                              label={gt`Keep`}
-                              icon="checkmark"
-                              size="small"
-                              disabled={habitsBusy}
-                              onPress={() => void handleKeepHabit(habit)}
-                            />
-                          ) : null}
-                          {canDismissHabit ? (
-                            <Chip
-                              label={gt`Dismiss`}
-                              icon="xmark"
-                              size="small"
-                              disabled={habitsBusy}
-                              onPress={() => void handleDismissHabit(habit)}
-                            />
-                          ) : null}
-                        </>
-                      )}
-                    </View>
-                  </View>
-                ))
+                  );
+                })
               )}
             </View>
           ) : null}

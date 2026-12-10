@@ -4,10 +4,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   applyCoordinatorModelOptionChange,
   buildCoordinatorModelUpdateInput,
+  buildWorkerModelUpdateInput,
   formatMobileCoordinatorModelLabel,
   pickCoordinatorModelSelection,
   resolveCoordinatorModelStatus,
   shouldSkipCoordinatorModelSave,
+  shouldSkipWorkerModelSave,
 } from "./projectHubCoordinatorModel";
 
 const OPUS: ModelSelection = {
@@ -201,5 +203,36 @@ describe("projectHubCoordinatorModel", () => {
       instanceId: NEON.instanceId,
       model: NEON.model,
     });
+  });
+
+  it("builds partial worker model patches per role and skips no-op worker saves", () => {
+    const projectId = ProjectId.make("proj-1");
+    expect(
+      buildWorkerModelUpdateInput({
+        projectId,
+        role: "implementation",
+        nextSelection: NEON,
+      }),
+    ).toEqual({
+      projectId,
+      workerModelPreferences: { implementation: NEON },
+    });
+    expect(
+      buildWorkerModelUpdateInput({
+        projectId,
+        role: "review",
+        nextSelection: null,
+      }),
+    ).toEqual({
+      projectId,
+      workerModelPreferences: { review: null },
+    });
+
+    expect(shouldSkipWorkerModelSave({ currentSelection: null, nextSelection: null })).toBe(true);
+    expect(shouldSkipWorkerModelSave({ currentSelection: OPUS, nextSelection: { ...OPUS } })).toBe(
+      true,
+    );
+    expect(shouldSkipWorkerModelSave({ currentSelection: OPUS, nextSelection: NEON })).toBe(false);
+    expect(shouldSkipWorkerModelSave({ currentSelection: OPUS, nextSelection: null })).toBe(false);
   });
 });

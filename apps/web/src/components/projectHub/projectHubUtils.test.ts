@@ -2,9 +2,12 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   boardPostKindLabel,
+  formatHubExactTimestamp,
   formatHubTimestamp,
+  formatHubTimestampWithDate,
   formatTimerSchedule,
   getTaskLeaseAlert,
+  isHabitReconfirmedAfterCreation,
   outboxLevelLabel,
   parseProjectHubTab,
   PROJECT_HUB_TABS,
@@ -90,5 +93,30 @@ describe("projectHubUtils (web)", () => {
     expect(getTaskLeaseAlert("2026-12-09T03:04:59.000Z", now)).toBe("expiring_soon");
     expect(getTaskLeaseAlert("2026-12-09T03:00:00.000Z", now)).toBe("expired");
     expect(getTaskLeaseAlert("2026-12-09T02:55:00.000Z", now)).toBe("expired");
+  });
+
+  it("formats suggested rule timestamps with relative age and calendar date without duplication", () => {
+    const now = Date.parse("2026-12-10T12:00:00.000Z");
+    const dec7 = new Date("2026-12-07T12:00:00.000Z").toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+    const nov20 = new Date("2026-11-20T12:00:00.000Z").toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+
+    expect(formatHubTimestampWithDate("2026-12-07T12:00:00.000Z", undefined, now)).toBe(
+      `3d ago · ${dec7}`,
+    );
+    expect(formatHubTimestampWithDate("2026-11-20T12:00:00.000Z", undefined, now)).toBe(nov20);
+    expect(formatHubExactTimestamp("2026-12-07T12:00:00.000Z")).toContain("2026");
+
+    expect(
+      isHabitReconfirmedAfterCreation("2026-12-07T12:00:00.000Z", "2026-12-07T12:30:00.000Z"),
+    ).toBe(false);
+    expect(
+      isHabitReconfirmedAfterCreation("2026-12-07T12:00:00.000Z", "2026-12-08T12:00:00.000Z"),
+    ).toBe(true);
   });
 });

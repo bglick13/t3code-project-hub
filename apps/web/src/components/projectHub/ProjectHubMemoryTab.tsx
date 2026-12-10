@@ -62,14 +62,18 @@ import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   formatByteSize,
+  formatHubExactTimestamp,
   formatHubTimestamp,
+  formatHubTimestampWithDate,
   HUB_DETAIL_MIN_WIDTH,
   HUB_LIST_DEFAULT_FRACTION,
   HUB_LIST_DEFAULT_WIDTH,
   HUB_LIST_MAX_WIDTH,
   HUB_LIST_MIN_WIDTH,
+  isHabitReconfirmedAfterCreation,
 } from "./projectHubUtils";
 
 function isProjectHubConflictCause(cause: Cause.Cause<unknown>): boolean {
@@ -836,6 +840,28 @@ export function ProjectHubMemoryTab({
                 <div className="flex flex-col gap-2">
                   {visibleHabits.map((habit) => {
                     const isHabitBusy = habitsBusy;
+                    const suggestedWhen = formatHubTimestampWithDate(
+                      habit.createdAt,
+                      resolveMessage,
+                    );
+                    const showConfirmed = isHabitReconfirmedAfterCreation(
+                      habit.createdAt,
+                      habit.lastConfirmedAt,
+                    );
+                    const suggestedTimestampLabel = suggestedWhen
+                      ? showConfirmed
+                        ? gt`Suggested ${{ when: suggestedWhen }} · Confirmed ${{ confirmed: formatHubTimestamp(habit.lastConfirmedAt, resolveMessage) }}`
+                        : gt`Suggested ${{ when: suggestedWhen }}`
+                      : null;
+                    const createdExact = formatHubExactTimestamp(habit.createdAt);
+                    const confirmedExact = showConfirmed
+                      ? formatHubExactTimestamp(habit.lastConfirmedAt)
+                      : "";
+                    const suggestedTimestampTitle = createdExact
+                      ? confirmedExact
+                        ? gt`Suggested ${{ when: createdExact }} · Confirmed ${{ confirmed: confirmedExact }}`
+                        : gt`Suggested ${{ when: createdExact }}`
+                      : undefined;
                     return (
                       <div
                         key={habit.id}
@@ -868,6 +894,30 @@ export function ProjectHubMemoryTab({
                                 ? `${formatHabitSourceLabel(habit.source)} · ${habit.sourceModelKey}`
                                 : formatHabitSourceLabel(habit.source)}
                             </span>
+                            {suggestedTimestampLabel ? (
+                              <>
+                                <span
+                                  aria-hidden="true"
+                                  className="text-2xs text-muted-foreground/60"
+                                >
+                                  ·
+                                </span>
+                                {suggestedTimestampTitle ? (
+                                  <Tooltip>
+                                    <TooltipTrigger
+                                      render={<span className="text-2xs text-muted-foreground" />}
+                                    >
+                                      {suggestedTimestampLabel}
+                                    </TooltipTrigger>
+                                    <TooltipPopup>{suggestedTimestampTitle}</TooltipPopup>
+                                  </Tooltip>
+                                ) : (
+                                  <span className="text-2xs text-muted-foreground">
+                                    {suggestedTimestampLabel}
+                                  </span>
+                                )}
+                              </>
+                            ) : null}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-1">

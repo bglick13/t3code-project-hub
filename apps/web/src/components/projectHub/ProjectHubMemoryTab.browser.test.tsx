@@ -962,7 +962,7 @@ it("labels Project Rules and Facts, hides Suggested Rules when empty, and suppor
       sourceModelKey: "antigravity/gemini-4-neon",
       status: "active",
       staleReason: null,
-      createdAt: NOW,
+      createdAt: "2026-11-28T12:00:00.000Z",
       updatedAt: NOW,
       lastConfirmedAt: NOW,
     },
@@ -1006,6 +1006,7 @@ it("labels Project Rules and Facts, hides Suggested Rules when empty, and suppor
     await expect.element(region.getByText("Stale · model changed")).toBeVisible();
     await expect.element(region.getByText("Dream · claudeAgent/claude-opus-5-5")).toBeVisible();
     await expect.element(region.getByText("Coordinator · antigravity/gemini-4-neon")).toBeVisible();
+    await expect.element(region.getByText(/Suggested .+ · Confirmed /)).toBeVisible();
     await expect.element(region.getByText("Avoid Neon for blocking tasks.")).toBeVisible();
 
     // Keep stale habit.

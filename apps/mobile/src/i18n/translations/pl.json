@@ -15688,7 +15688,6 @@
   "f5b66c481aa3e4df": "Edytuj",
   "964040c902da6728": "Nie ustawiono jeszcze celu projektu.",
   "d5b2b4436d9f0f28": "Model koordynatora",
-  "e10760e1963552d1": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
   "2c2b437431e4cd1d": "Brak dostępnych dostawców",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -16566,5 +16565,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Skrzynka"
+  "738301b39ab9ba3d": "Skrzynka",
+  "39b06a0460b6edd0": ["Zasugerowano ", ["when"]],
+  "19e34a73a5f58f85": ["Zasugerowano ", ["when"], " · Potwierdzono ", ["confirmed"]],
+  "03eabc5baaf1a961": "Modele workerów",
+  "aaff08fc91ae1f37": "Worker implementacji",
+  "f47505df73a16fe2": "Domyślny model dla workerów implementacji, badań, projektowania i testów. Pozostaw puste, aby dziedziczyć domyślny model koordynatora lub projektu.",
+  "61eb7815fcd803d7": "Model workera implementacji",
+  "0ac853c0d64d0a26": "Przywróć domyślny model workera implementacji",
+  "2aca77a5e7de6bd3": "Odziedzicz domyślny model koordynatora lub projektu.",
+  "c5a8cffa14921ade": "Worker code review",
+  "84b78f043d0b273a": "Model dla niezależnych workerów code review. Pozostaw puste, aby dziedziczyć domyślny model implementacji lub projektu.",
+  "048a5828b97170cd": "Model workera code review",
+  "ccfd9b2049412cdf": "Przywróć domyślny model workera code review",
+  "dfaedf8425e490ed": "Odziedzicz domyślny model implementacji lub projektu.",
+  "b1793074bd491e53": "Nie udało się zaktualizować preferencji modeli workerów",
+  "96d9fafdf9f2430a": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
+  "d44c5eca3d8f6254": "Resetuj model koordynatora do domyślnego",
+  "bab6afe7e59c5936": "Odziedzicz domyślny"
 }

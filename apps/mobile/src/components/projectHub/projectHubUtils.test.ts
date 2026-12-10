@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { boardTaskSortLabel, formatHubTimestamp } from "./projectHubUtils";
+import {
+  boardTaskSortLabel,
+  formatHubTimestamp,
+  formatHubTimestampWithDate,
+  isHabitReconfirmedAfterCreation,
+} from "./projectHubUtils";
 
 describe("formatHubTimestamp (mobile)", () => {
   afterEach(() => {
@@ -25,5 +30,30 @@ describe("formatHubTimestamp (mobile)", () => {
   it("humanizes board task sort labels without #seq jargon", () => {
     expect(boardTaskSortLabel("seq_desc")).toBe("Newest");
     expect(boardTaskSortLabel("seq_asc")).toBe("Oldest");
+  });
+
+  it("formats suggested rule timestamps with relative age and calendar date without duplication", () => {
+    const now = Date.parse("2026-12-10T12:00:00.000Z");
+    const dec7 = new Date("2026-12-07T12:00:00.000Z").toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+    const nov20 = new Date("2026-11-20T12:00:00.000Z").toLocaleDateString(undefined, {
+      month: "short",
+      day: "numeric",
+    });
+
+    expect(formatHubTimestampWithDate("2026-12-07T12:00:00.000Z", undefined, now)).toBe(
+      `3d ago · ${dec7}`,
+    );
+    expect(formatHubTimestampWithDate("2026-11-20T12:00:00.000Z", undefined, now)).toBe(nov20);
+    expect(formatHubTimestampWithDate(null, undefined, now)).toBe("");
+
+    expect(
+      isHabitReconfirmedAfterCreation("2026-12-07T12:00:00.000Z", "2026-12-07T12:30:00.000Z"),
+    ).toBe(false);
+    expect(
+      isHabitReconfirmedAfterCreation("2026-12-07T12:00:00.000Z", "2026-12-08T12:00:00.000Z"),
+    ).toBe(true);
   });
 });

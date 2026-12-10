@@ -289,7 +289,7 @@ it("labels Project Rules and Facts and shows Suggested Rules only when present w
       sourceModelKey: null,
       status: "dismissed",
       staleReason: null,
-      createdAt: NOW,
+      createdAt: "2026-11-28T12:00:00.000Z",
       updatedAt: NOW,
       lastConfirmedAt: NOW,
     },
@@ -321,6 +321,8 @@ it("labels Project Rules and Facts and shows Suggested Rules only when present w
     });
     expect(view.container.textContent).toContain("Stale · model changed");
     expect(view.container.textContent).toContain("Dream · claudeAgent/claude-opus-5-5");
+    expect(view.container.textContent).toContain("Suggested ");
+    expect(view.container.textContent).not.toContain("Confirmed ");
     expect(view.container.textContent).toContain("Avoid old model workaround.");
 
     await act(async () => {
@@ -343,6 +345,7 @@ it("labels Project Rules and Facts and shows Suggested Rules only when present w
       findButton("Show dismissed (1)")?.click();
     });
     expect(view.container.textContent).toContain("Dismissed habit");
+    expect(view.container.textContent).toContain("Confirmed ");
 
     await act(async () => {
       findButton("Restore")?.click();

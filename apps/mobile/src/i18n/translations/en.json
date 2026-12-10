@@ -14375,7 +14375,6 @@
   "f5b66c481aa3e4df": "Edit",
   "964040c902da6728": "No project goal set yet.",
   "d5b2b4436d9f0f28": "Coordinator Model",
-  "e10760e1963552d1": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
   "2c2b437431e4cd1d": "No providers available",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -15183,5 +15182,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Inbox"
+  "738301b39ab9ba3d": "Inbox",
+  "39b06a0460b6edd0": ["Suggested ", ["when"]],
+  "19e34a73a5f58f85": ["Suggested ", ["when"], " · Confirmed ", ["confirmed"]],
+  "03eabc5baaf1a961": "Worker Models",
+  "aaff08fc91ae1f37": "Implementation Worker",
+  "f47505df73a16fe2": "Default for implementation, research, design & testing workers. Leave unset to inherit the Coordinator or project default.",
+  "61eb7815fcd803d7": "Implementation worker model",
+  "0ac853c0d64d0a26": "Reset implementation worker model to default",
+  "2aca77a5e7de6bd3": "Inherit the Coordinator or project default model.",
+  "c5a8cffa14921ade": "Code Review Worker",
+  "84b78f043d0b273a": "Model for independent code review workers. Leave unset to inherit the Implementation or project default.",
+  "048a5828b97170cd": "Code review worker model",
+  "ccfd9b2049412cdf": "Reset code review worker model to default",
+  "dfaedf8425e490ed": "Inherit the Implementation or project default model.",
+  "b1793074bd491e53": "Failed to update worker model preferences",
+  "96d9fafdf9f2430a": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
+  "d44c5eca3d8f6254": "Reset coordinator model to default",
+  "bab6afe7e59c5936": "Inherit default"
 }

@@ -14612,7 +14612,6 @@
   "f5b66c481aa3e4df": "Editar",
   "964040c902da6728": "Aún no se ha definido un objetivo del proyecto.",
   "d5b2b4436d9f0f28": "Modelo del coordinador",
-  "e10760e1963552d1": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
   "2c2b437431e4cd1d": "No hay proveedores disponibles",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -15420,5 +15419,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Bandeja de entrada"
+  "738301b39ab9ba3d": "Bandeja de entrada",
+  "39b06a0460b6edd0": ["Sugerida ", ["when"]],
+  "19e34a73a5f58f85": ["Sugerida ", ["when"], " · Confirmada ", ["confirmed"]],
+  "03eabc5baaf1a961": "Modelos de workers",
+  "aaff08fc91ae1f37": "Worker de implementación",
+  "f47505df73a16fe2": "Predeterminado para workers de implementación, investigación, diseño y pruebas. Déjalo sin definir para heredar el del coordinador o del proyecto.",
+  "61eb7815fcd803d7": "Modelo de worker de implementación",
+  "0ac853c0d64d0a26": "Restablecer el modelo de worker de implementación al valor predeterminado",
+  "2aca77a5e7de6bd3": "Heredar el modelo predeterminado del coordinador o del proyecto.",
+  "c5a8cffa14921ade": "Worker de revisión de código",
+  "84b78f043d0b273a": "Modelo para workers independientes de revisión de código. Déjalo sin definir para heredar el de implementación o del proyecto.",
+  "048a5828b97170cd": "Modelo de worker de revisión de código",
+  "ccfd9b2049412cdf": "Restablecer el modelo de worker de revisión de código al valor predeterminado",
+  "dfaedf8425e490ed": "Heredar el modelo predeterminado de implementación o del proyecto.",
+  "b1793074bd491e53": "No se pudieron actualizar las preferencias de modelos de workers",
+  "96d9fafdf9f2430a": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
+  "d44c5eca3d8f6254": "Restablecer el modelo del coordinador al valor predeterminado",
+  "bab6afe7e59c5936": "Heredar predeterminado"
 }

@@ -14587,7 +14587,6 @@
   "f5b66c481aa3e4df": "Editar",
   "964040c902da6728": "Nenhum objetivo de projeto definido ainda.",
   "d5b2b4436d9f0f28": "Modelo do coordenador",
-  "e10760e1963552d1": "Modelo principal para sessões e rotações do coordenador. Deixe vazio para herdar o padrão do projeto.",
   "2c2b437431e4cd1d": "Nenhum provedor disponível",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -15395,5 +15394,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Caixa de entrada"
+  "738301b39ab9ba3d": "Caixa de entrada",
+  "39b06a0460b6edd0": ["Sugerida ", ["when"]],
+  "19e34a73a5f58f85": ["Sugerida ", ["when"], " · Confirmada ", ["confirmed"]],
+  "03eabc5baaf1a961": "Modelos de workers",
+  "aaff08fc91ae1f37": "Worker de implementação",
+  "f47505df73a16fe2": "Padrão para workers de implementação, pesquisa, design e testes. Deixe vazio para herdar o padrão do coordenador ou do projeto.",
+  "61eb7815fcd803d7": "Modelo do worker de implementação",
+  "0ac853c0d64d0a26": "Redefinir o modelo do worker de implementação para o padrão",
+  "2aca77a5e7de6bd3": "Herdar o modelo padrão do coordenador ou do projeto.",
+  "c5a8cffa14921ade": "Worker de revisão de código",
+  "84b78f043d0b273a": "Modelo para workers independentes de revisão de código. Deixe vazio para herdar o padrão de implementação ou do projeto.",
+  "048a5828b97170cd": "Modelo do worker de revisão de código",
+  "ccfd9b2049412cdf": "Redefinir o modelo do worker de revisão de código para o padrão",
+  "dfaedf8425e490ed": "Herdar o modelo padrão de implementação ou do projeto.",
+  "b1793074bd491e53": "Falha ao atualizar as preferências de modelo dos workers",
+  "96d9fafdf9f2430a": "Modelo principal para sessões e rotações do coordenador. Deixe vazio para herdar o padrão do projeto.",
+  "d44c5eca3d8f6254": "Redefinir modelo do coordenador para o padrão",
+  "bab6afe7e59c5936": "Herdar padrão"
 }

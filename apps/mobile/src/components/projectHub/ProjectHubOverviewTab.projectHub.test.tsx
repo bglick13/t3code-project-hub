@@ -5,7 +5,9 @@ import {
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   type ProjectHubSnapshot,
+  type ServerConfig,
 } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 import { act, type ReactNode } from "react";
@@ -19,6 +21,10 @@ const updateConfigSpy = vi.fn();
 const disableHubSpy = vi.fn();
 const markAllReadSpy = vi.fn();
 const confirmSpy = vi.fn();
+const mockSettingsState = vi.hoisted(() => ({
+  canUpdateConfig: true,
+  serverConfig: null as ServerConfig | null,
+}));
 
 vi.mock("react-native", () => {
   const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
@@ -90,16 +96,24 @@ vi.mock("../ui/Button", () => ({
 vi.mock("../ui/Chip", () => ({
   Chip: ({
     label,
+    accessibilityLabel,
     onPress,
     disabled,
     selected,
   }: {
     label: string;
+    accessibilityLabel?: string;
     onPress?: () => void;
     disabled?: boolean;
     selected?: boolean;
   }) => (
-    <button type="button" disabled={disabled} aria-pressed={selected} onClick={onPress}>
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={accessibilityLabel ?? label}
+      aria-pressed={selected}
+      onClick={onPress}
+    >
       {label}
     </button>
   ),
@@ -111,7 +125,32 @@ vi.mock("../ui/Dialog", () => ({
     options.onConfirm();
   },
 }));
-vi.mock("../ui/SelectionRow", () => ({ SelectionRow: () => null }));
+vi.mock("../ui/SelectionRow", () => ({
+  SelectionRow: ({
+    title,
+    subtitle,
+    selected,
+    disabled,
+    onPress,
+  }: {
+    title: string;
+    subtitle?: string;
+    selected?: boolean;
+    disabled?: boolean;
+    onPress?: () => void;
+  }) => (
+    <button
+      type="button"
+      data-selection-row="true"
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={onPress}
+    >
+      {title}
+      {subtitle ? ` — ${subtitle}` : ""}
+    </button>
+  ),
+}));
 vi.mock("../ui/Sheet", () => ({
   Sheet: ({
     title,
@@ -162,7 +201,7 @@ vi.mock("./OutboxQuestion", () => ({
   OutboxQuestionChoices: () => null,
 }));
 vi.mock("../../state/entities", () => ({
-  useEnvironmentServerConfig: () => null,
+  useEnvironmentServerConfig: () => mockSettingsState.serverConfig,
 }));
 vi.mock("../../lib/openExternalUrl", () => ({
   tryOpenWebLink: vi.fn(),
@@ -172,9 +211,10 @@ vi.mock("../../state/query", () => ({
 }));
 vi.mock("../../state/server", () => {
   const allow = Atom.make(true);
+  const updatePerm = () => Atom.make(() => mockSettingsState.canUpdateConfig);
   return {
     serverEnvironment: {
-      projectHubUpdateConfig: { __mockKind: "updateConfig", permissionAtom: () => allow },
+      projectHubUpdateConfig: { __mockKind: "updateConfig", permissionAtom: updatePerm },
       projectHubDisable: { __mockKind: "disableHub", permissionAtom: () => allow },
       projectHubOutboxList: { __mockKind: "listOutbox", permissionAtom: () => allow },
       projectHubOutboxMarkRead: { __mockKind: "markRead", permissionAtom: () => allow },
@@ -404,6 +444,22 @@ it("marks all unread Outbox alerts read in one tap from the mobile Inbox tab", a
       (btn) => btn.textContent === "Mark all read",
     );
     expect(markAllBtn).toBeDefined();
+
+    // Unread and All filter chips share a nowrap non-shrinking row container so they never stack.
+    const unreadBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Unread",
+    );
+    const allBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "All",
+    );
+    expect(unreadBtn).toBeDefined();
+    expect(allBtn).toBeDefined();
+    expect(unreadBtn!.parentElement).toBe(allBtn!.parentElement);
+    const filterGroupClass = unreadBtn!.parentElement?.getAttribute("data-class") ?? "";
+    expect(filterGroupClass).toContain("flex-row");
+    expect(filterGroupClass).toContain("flex-nowrap");
+    expect(filterGroupClass).toContain("shrink-0");
+
     await act(async () => {
       markAllBtn!.click();
     });
@@ -412,6 +468,274 @@ it("marks all unread Outbox alerts read in one tap from the mobile Inbox tab", a
       input: { projectId: PROJECT_ID },
     });
   } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("picks, tunes options for, clears, and permission-gates Implementation and Code Review worker models in mobile Hub settings", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  updateConfigSpy.mockReset();
+  mockSettingsState.canUpdateConfig = true;
+  mockSettingsState.serverConfig = {
+    providers: [
+      {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        driver: "claudeAgent",
+        displayName: "Claude",
+        enabled: true,
+        installed: true,
+        availability: "available",
+        auth: { status: "authenticated" },
+        models: [
+          {
+            slug: "claude-opus-5-5",
+            name: "Claude Opus 5.5",
+            isDefault: true,
+            isLegacy: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "effort",
+                  label: "Effort",
+                  type: "select",
+                  currentValue: "medium",
+                  options: [
+                    { id: "low", label: "Low" },
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        instanceId: ProviderInstanceId.make("codex"),
+        driver: "codex",
+        displayName: "Codex",
+        enabled: true,
+        installed: true,
+        availability: "available",
+        auth: { status: "authenticated" },
+        models: [
+          {
+            slug: "gpt-6.2-astra",
+            name: "GPT 6.2 Astra",
+            isDefault: true,
+            isLegacy: false,
+            capabilities: {
+              optionDescriptors: [
+                {
+                  id: "reasoningEffort",
+                  label: "Reasoning Effort",
+                  type: "select",
+                  currentValue: "medium",
+                  options: [
+                    { id: "medium", label: "Medium", isDefault: true },
+                    { id: "high", label: "High" },
+                  ],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  } as unknown as ServerConfig;
+
+  const base = makeSnapshot();
+  const implSelection = {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.2-astra",
+    options: [{ id: "reasoningEffort", value: "medium" }],
+  };
+  const reviewSelection = {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "medium" }],
+  };
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      workerModelPreferences: {
+        implementation: null,
+        review: reviewSelection,
+      },
+    },
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Hub settings"]',
+    )!;
+    expect(sheet.textContent).toContain("Worker Models");
+    expect(sheet.textContent).toContain("Implementation Worker");
+    expect(sheet.textContent).toContain("Code Review Worker");
+    expect(sheet.textContent).toContain("Claude · Claude Opus 5.5");
+
+    // 1. Open Implementation Worker picker and choose Codex · GPT 6.2 Astra.
+    const implTrigger = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="Implementation worker model"]',
+    )!;
+    await act(async () => {
+      implTrigger.click();
+    });
+    const implSheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Implementation Worker"]',
+    )!;
+    expect(implSheet).not.toBeNull();
+    const astraRow = Array.from(implSheet.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("GPT 6.2 Astra"),
+    )!;
+    await act(async () => {
+      astraRow.click();
+    });
+    expect(updateConfigSpy).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        workerModelPreferences: {
+          implementation: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.2-astra",
+          },
+        },
+      },
+    });
+
+    // 2. Tune Effort option chip on Code Review Worker -> High (preserves sibling implementation role).
+    const highOptionChip = Array.from(sheet.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "High",
+    )!;
+    await act(async () => {
+      highOptionChip.click();
+    });
+    expect(updateConfigSpy).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        workerModelPreferences: {
+          review: {
+            instanceId: ProviderInstanceId.make("claudeAgent"),
+            model: "claude-opus-5-5",
+            options: [{ id: "effort", value: "high" }],
+          },
+        },
+      },
+    });
+
+    // 3. Re-render with both roles set, then Clear Implementation Worker back to null.
+    await act(async () => {
+      root.render(
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{
+            ...snapshot,
+            config: {
+              ...snapshot.config!,
+              workerModelPreferences: {
+                implementation: implSelection,
+                review: reviewSelection,
+              },
+            },
+          }}
+          onOpenThread={() => {}}
+        />,
+      );
+    });
+    const clearImplBtn = sheet.querySelector<HTMLButtonElement>(
+      'button[aria-label="Reset implementation worker model to default"]',
+    )!;
+    await act(async () => {
+      clearImplBtn.click();
+    });
+    expect(updateConfigSpy).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        workerModelPreferences: {
+          implementation: null,
+        },
+      },
+    });
+
+    // 4. Permission denied disables pickers and hides Clear buttons.
+    mockSettingsState.canUpdateConfig = false;
+    const readOnlyContainer = document.createElement("div");
+    const readOnlyRoot = createRoot(readOnlyContainer);
+    try {
+      await act(async () => {
+        readOnlyRoot.render(
+          <ProjectHubSettingsSheet
+            open
+            onClose={() => {}}
+            environmentId={ENV_ID}
+            projectId={PROJECT_ID}
+            snapshot={{
+              ...snapshot,
+              config: {
+                ...snapshot.config!,
+                workerModelPreferences: {
+                  implementation: implSelection,
+                  review: reviewSelection,
+                },
+              },
+            }}
+            onOpenThread={() => {}}
+          />,
+        );
+      });
+      const readOnlySheet = readOnlyContainer.querySelector<HTMLElement>(
+        '[role="dialog"][aria-label="Hub settings"]',
+      )!;
+      expect(
+        readOnlySheet.querySelector<HTMLButtonElement>(
+          'button[aria-label="Implementation worker model"]',
+        )!.disabled,
+      ).toBe(true);
+      expect(
+        readOnlySheet.querySelector<HTMLButtonElement>(
+          'button[aria-label="Code review worker model"]',
+        )!.disabled,
+      ).toBe(true);
+      expect(
+        readOnlySheet.querySelector(
+          'button[aria-label="Reset implementation worker model to default"]',
+        ),
+      ).toBeNull();
+      expect(
+        readOnlySheet.querySelector(
+          'button[aria-label="Reset code review worker model to default"]',
+        ),
+      ).toBeNull();
+    } finally {
+      act(() => readOnlyRoot.unmount());
+    }
+  } finally {
+    mockSettingsState.canUpdateConfig = true;
+    mockSettingsState.serverConfig = null;
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

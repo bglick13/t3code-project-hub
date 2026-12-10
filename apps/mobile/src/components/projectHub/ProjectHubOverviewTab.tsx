@@ -1065,16 +1065,20 @@ export function ProjectHubOverviewTab(props: {
 
       <View className="gap-2.5">
         <View className="flex-row flex-wrap items-center justify-between gap-2 px-1">
-          <View className="flex-row items-center gap-2">
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+          <View className="min-w-0 shrink flex-row items-center gap-2">
+            <Text
+              textRole="footnote"
+              numberOfLines={1}
+              className="shrink font-t3-semibold text-foreground"
+            >
               <T context="Project Hub Inbox heading">Inbox</T>
             </Text>
             {unreadOutboxCount > 0 ? (
               <View
                 className={
                   urgentUnreadCount > 0
-                    ? "rounded-full bg-danger px-2 py-0.5"
-                    : "rounded-full bg-warning px-2 py-0.5"
+                    ? "shrink-0 rounded-full bg-danger px-2 py-0.5"
+                    : "shrink-0 rounded-full bg-warning px-2 py-0.5"
                 }
               >
                 <Text
@@ -1090,28 +1094,32 @@ export function ProjectHubOverviewTab(props: {
               </View>
             ) : null}
           </View>
-          <View className="flex-row flex-wrap items-center gap-1.5">
+          <View className="max-w-full flex-row flex-wrap items-center justify-end gap-1.5">
             {unreadOutboxCount > 0 && canMarkAllOutbox ? (
-              <Chip
-                label={gt`Mark all read`}
-                icon="checkmark.circle"
-                size="small"
-                disabled={markingAllRead}
-                onPress={() => void handleMarkAllRead()}
-              />
+              <View className="shrink-0">
+                <Chip
+                  label={gt`Mark all read`}
+                  icon="checkmark.circle"
+                  size="small"
+                  disabled={markingAllRead}
+                  onPress={() => void handleMarkAllRead()}
+                />
+              </View>
             ) : null}
-            <Chip
-              label={gt`Unread`}
-              size="small"
-              selected={!showAllOutbox}
-              onPress={() => setShowAllOutbox(false)}
-            />
-            <Chip
-              label={gt({ context: "outbox filter" })`All`}
-              size="small"
-              selected={showAllOutbox}
-              onPress={() => setShowAllOutbox(true)}
-            />
+            <View className="shrink-0 flex-row flex-nowrap items-center gap-1.5">
+              <Chip
+                label={gt`Unread`}
+                size="small"
+                selected={!showAllOutbox}
+                onPress={() => setShowAllOutbox(false)}
+              />
+              <Chip
+                label={gt({ context: "outbox filter" })`All`}
+                size="small"
+                selected={showAllOutbox}
+                onPress={() => setShowAllOutbox(true)}
+              />
+            </View>
           </View>
         </View>
 

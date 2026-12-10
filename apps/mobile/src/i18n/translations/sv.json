@@ -14440,7 +14440,6 @@
   "f5b66c481aa3e4df": "Redigera",
   "964040c902da6728": "Inget projektmål angett ännu.",
   "d5b2b4436d9f0f28": "Koordinatormodell",
-  "e10760e1963552d1": "Primär modell för koordinatorsessioner och rotationer. Lämna oangivet för att ärva projektets standard.",
   "2c2b437431e4cd1d": "Inga leverantörer tillgängliga",
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
@@ -15248,5 +15247,22 @@
       }
     ]
   ],
-  "738301b39ab9ba3d": "Inkorg"
+  "738301b39ab9ba3d": "Inkorg",
+  "39b06a0460b6edd0": ["Föreslagen ", ["when"]],
+  "19e34a73a5f58f85": ["Föreslagen ", ["when"], " · Bekräftad ", ["confirmed"]],
+  "03eabc5baaf1a961": "Worker-modeller",
+  "aaff08fc91ae1f37": "Implementations-worker",
+  "f47505df73a16fe2": "Standard för implementations-, research-, design- och test-workers. Lämna oangivet för att ärva koordinatorns eller projektets standard.",
+  "61eb7815fcd803d7": "Modell för implementations-worker",
+  "0ac853c0d64d0a26": "Återställ modell för implementations-worker till standard",
+  "2aca77a5e7de6bd3": "Ärv koordinatorns eller projektets standardmodell.",
+  "c5a8cffa14921ade": "Kodgransknings-worker",
+  "84b78f043d0b273a": "Modell för oberoende kodgransknings-workers. Lämna oangivet för att ärva implementationens eller projektets standard.",
+  "048a5828b97170cd": "Modell för kodgransknings-worker",
+  "ccfd9b2049412cdf": "Återställ modell för kodgransknings-worker till standard",
+  "dfaedf8425e490ed": "Ärv implementationens eller projektets standardmodell.",
+  "b1793074bd491e53": "Det gick inte att uppdatera modellinställningar för workers",
+  "96d9fafdf9f2430a": "Primär modell för koordinatorsessioner och rotationer. Lämna oangivet för att ärva projektets standard.",
+  "d44c5eca3d8f6254": "Återställ koordinatorns modell till standard",
+  "bab6afe7e59c5936": "Ärv standard"
 }

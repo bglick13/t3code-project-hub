@@ -25796,5 +25796,7 @@
   "1abdb63867acd126": "Ouvrir l’artefact",
   "daeb6cea59afc1ab": "Paramètres du Hub",
   "efe81b69760eaa47": "Objectif du projet, cadence des notifications, remplacements de modèles et cycle de vie du Hub.",
-  "c84b2d521532bb3d": "Détails de l’artefact"
+  "c84b2d521532bb3d": "Détails de l’artefact",
+  "39b06a0460b6edd0": ["Suggérée ", ["when"]],
+  "19e34a73a5f58f85": ["Suggérée ", ["when"], " · Confirmée ", ["confirmed"]]
 }

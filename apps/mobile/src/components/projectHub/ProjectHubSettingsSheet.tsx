@@ -13,7 +13,9 @@ import {
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubSnapshot,
+  type ProjectHubWorkerModelPreferences,
   type ProjectId,
+  type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -21,7 +23,12 @@ import { msg, type Msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
-import { buildModelOptions, groupByProvider } from "../../lib/modelOptions";
+import {
+  buildModelOptions,
+  groupByProvider,
+  type ModelOption,
+  type ProviderGroup,
+} from "../../lib/modelOptions";
 import { resolveProviderOptionDescriptors } from "../../lib/providerOptions";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -41,10 +48,13 @@ import { ProjectHubAutomationsSection } from "./ProjectHubAutomationsSection";
 import {
   applyCoordinatorModelOptionChange,
   buildCoordinatorModelUpdateInput,
+  buildWorkerModelUpdateInput,
   formatMobileCoordinatorModelLabel,
   pickCoordinatorModelSelection,
   resolveCoordinatorModelStatus,
   shouldSkipCoordinatorModelSave,
+  shouldSkipWorkerModelSave,
+  type WorkerModelRole,
 } from "./projectHubCoordinatorModel";
 import { requestDisableProjectHub } from "./projectHubLifecycle";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
@@ -63,6 +73,246 @@ const ATTENTION_MODES: ReadonlyArray<{
   { value: "balanced", label: msg({ context: "Project Hub attention mode" })`Balanced` },
   { value: "active", label: msg({ context: "Project Hub attention mode" })`Active` },
 ];
+
+const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
+  implementation: null,
+  review: null,
+};
+
+const WORKER_MODEL_ROLES: ReadonlyArray<{
+  readonly role: WorkerModelRole;
+  readonly title: string | Msg;
+  readonly description: string | Msg;
+  readonly pickerAccessibilityLabel: string | Msg;
+  readonly resetAccessibilityLabel: string | Msg;
+  readonly inheritSubtitle: string | Msg;
+}> = [
+  {
+    role: "implementation",
+    title: msg("Implementation Worker"),
+    description: msg(
+      "Default for implementation, research, design & testing workers. Leave unset to inherit the Coordinator or project default.",
+    ),
+    pickerAccessibilityLabel: msg("Implementation worker model"),
+    resetAccessibilityLabel: msg("Reset implementation worker model to default"),
+    inheritSubtitle: msg("Inherit the Coordinator or project default model."),
+  },
+  {
+    role: "review",
+    title: msg("Code Review Worker"),
+    description: msg(
+      "Model for independent code review workers. Leave unset to inherit the Implementation or project default.",
+    ),
+    pickerAccessibilityLabel: msg("Code review worker model"),
+    resetAccessibilityLabel: msg("Reset code review worker model to default"),
+    inheritSubtitle: msg("Inherit the Implementation or project default model."),
+  },
+];
+
+type ActiveModelPicker = "coordinator" | WorkerModelRole | null;
+
+function ModelPreferenceControl(props: {
+  readonly title?: string | undefined;
+  readonly description: string;
+  readonly pickerAccessibilityLabel: string;
+  readonly resetAccessibilityLabel: string;
+  readonly unsetLabel: string;
+  readonly selection: ModelSelection | null;
+  readonly selectedOption: ModelOption | null;
+  readonly configuredLabel: string | null;
+  readonly optionDescriptors: ReadonlyArray<ProviderOptionDescriptor>;
+  readonly hasProviders: boolean;
+  readonly canUpdateConfig: boolean;
+  readonly disabled: boolean;
+  readonly onOpenPicker: () => void;
+  readonly onOptionChange: (change: ProviderOptionSelection) => void;
+  readonly onClear: () => void;
+}) {
+  const gt = useGT();
+
+  return (
+    <View className="gap-3">
+      <View className="gap-0.5">
+        {props.title ? (
+          <Text textRole="footnote" className="font-t3-medium text-foreground">
+            {props.title}
+          </Text>
+        ) : null}
+        <Text textRole="caption" className="text-foreground-muted">
+          {props.description}
+        </Text>
+      </View>
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={props.pickerAccessibilityLabel}
+        disabled={props.disabled || !props.hasProviders}
+        onPress={props.onOpenPicker}
+        className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2.5 active:opacity-70"
+      >
+        <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
+          {props.selectedOption ? (
+            <ProviderIcon
+              iconUrl={props.selectedOption.providerIconUrl}
+              provider={props.selectedOption.providerDriver}
+              size={16}
+            />
+          ) : (
+            <SymbolView name="robot" size={16} tintColorClassName="accent-foreground-muted" />
+          )}
+          <View className="min-w-0 flex-1 gap-0.5">
+            <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
+              {props.configuredLabel ?? props.unsetLabel}
+            </Text>
+            {!props.hasProviders ? (
+              <Text textRole="caption" className="text-foreground-muted">
+                <T>No providers available</T>
+              </Text>
+            ) : null}
+          </View>
+        </View>
+        {props.canUpdateConfig && props.hasProviders ? (
+          <SymbolView name="chevron.right" size={14} tintColorClassName="accent-foreground-muted" />
+        ) : null}
+      </Pressable>
+
+      {props.selection !== null && props.optionDescriptors.length > 0 ? (
+        <View className="gap-2">
+          {props.optionDescriptors.map((descriptor) => (
+            <View key={descriptor.id} className="gap-1.5">
+              <Text textRole="caption" className="text-foreground-muted">
+                {descriptor.label}
+              </Text>
+              {descriptor.type === "select" ? (
+                <View className="flex-row flex-wrap gap-1.5">
+                  {descriptor.options.map((option) => (
+                    <Chip
+                      key={option.id}
+                      label={option.label}
+                      size="small"
+                      selected={descriptor.currentValue === option.id}
+                      disabled={props.disabled}
+                      onPress={() =>
+                        props.onOptionChange({
+                          id: descriptor.id,
+                          value: option.id,
+                        })
+                      }
+                    />
+                  ))}
+                </View>
+              ) : (
+                <View className="flex-row flex-wrap gap-1.5">
+                  <Chip
+                    label={descriptor.currentValue ? gt`Enabled` : gt`Disabled`}
+                    size="small"
+                    selected={descriptor.currentValue === true}
+                    disabled={props.disabled}
+                    onPress={() =>
+                      props.onOptionChange({
+                        id: descriptor.id,
+                        value: !descriptor.currentValue,
+                      })
+                    }
+                  />
+                </View>
+              )}
+            </View>
+          ))}
+        </View>
+      ) : null}
+
+      {props.selection !== null && props.canUpdateConfig ? (
+        <View className="flex-row flex-wrap gap-2">
+          <Chip
+            label={gt({ context: "clear model override" })`Clear`}
+            accessibilityLabel={props.resetAccessibilityLabel}
+            icon="arrow.uturn.backward"
+            size="small"
+            disabled={props.disabled}
+            onPress={props.onClear}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ModelSelectionPickerSheet(props: {
+  readonly title: string;
+  readonly inheritTitle: string;
+  readonly inheritSubtitle: string;
+  readonly selection: ModelSelection | null;
+  readonly providerGroups: ReadonlyArray<ProviderGroup>;
+  readonly saving: boolean;
+  readonly disabled: boolean;
+  readonly onClose: () => void;
+  readonly onSelect: (nextSelection: ModelSelection | null) => void;
+}) {
+  return (
+    <Sheet title={props.title} dismissDisabled={props.saving} onClose={props.onClose}>
+      <ScrollView
+        className="flex-1 bg-sheet"
+        contentContainerClassName="gap-4 px-4 py-4 pb-10"
+        contentInsetAdjustmentBehavior="automatic"
+      >
+        <View>
+          <SelectionRow
+            title={props.inheritTitle}
+            subtitle={props.inheritSubtitle}
+            selected={props.selection === null}
+            isFirst
+            isLast
+            disabled={props.disabled}
+            onPress={() => props.onSelect(null)}
+          />
+        </View>
+
+        {props.providerGroups.map((group) => (
+          <View key={group.providerKey} className="gap-1.5">
+            <Text
+              textRole="caption"
+              className="px-2 font-t3-semibold uppercase text-foreground-muted"
+            >
+              {group.providerLabel}
+            </Text>
+            <View>
+              {group.models.map((option, index) => {
+                const isSelected =
+                  props.selection !== null &&
+                  option.selection.instanceId === props.selection.instanceId &&
+                  option.selection.model === props.selection.model;
+                return (
+                  <SelectionRow
+                    key={option.key}
+                    title={option.label}
+                    subtitle={option.subtitle}
+                    leading={
+                      <ProviderIcon
+                        iconUrl={option.providerIconUrl}
+                        provider={option.providerDriver}
+                        size={18}
+                      />
+                    }
+                    selected={isSelected}
+                    isFirst={index === 0}
+                    isLast={index === group.models.length - 1}
+                    disabled={props.disabled || option.isUnavailable}
+                    onPress={() =>
+                      props.onSelect(
+                        pickCoordinatorModelSelection(props.selection, option.selection),
+                      )
+                    }
+                  />
+                );
+              })}
+            </View>
+          </View>
+        ))}
+      </ScrollView>
+    </Sheet>
+  );
+}
 
 export function ProjectHubSettingsSheet(props: {
   readonly open: boolean;
@@ -124,7 +374,10 @@ export function ProjectHubSettingsSheet(props: {
   const [savingAttention, setSavingAttention] = useState(false);
   const [savingReviewPolicy, setSavingReviewPolicy] = useState(false);
   const [savingCoordinatorModel, setSavingCoordinatorModel] = useState(false);
-  const [coordinatorPickerOpen, setCoordinatorPickerOpen] = useState(false);
+  const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
+    () => new Set(),
+  );
+  const [activeModelPicker, setActiveModelPicker] = useState<ActiveModelPicker>(null);
   const [disablingHub, setDisablingHub] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
 
@@ -178,42 +431,56 @@ export function ProjectHubSettingsSheet(props: {
   }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
   const serverConfig = useEnvironmentServerConfig(environmentId);
+  const resolveModelSlot = (selection: ModelSelection | null) => {
+    const modelOptions = buildModelOptions(serverConfig, selection, undefined, projectId);
+    const providerGroups = groupByProvider(modelOptions);
+    const selectedOption =
+      modelOptions.find(
+        (option) =>
+          selection !== null &&
+          option.selection.instanceId === selection.instanceId &&
+          option.selection.model === selection.model,
+      ) ?? null;
+    const optionDescriptors = resolveProviderOptionDescriptors({
+      capabilities: selectedOption?.capabilities,
+      selections: selection?.options,
+    });
+    const configuredLabel = formatMobileCoordinatorModelLabel(selection, modelOptions);
+    return {
+      modelOptions,
+      providerGroups,
+      selectedOption,
+      optionDescriptors,
+      configuredLabel,
+    };
+  };
+
   const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
-  const coordinatorModelOptions = buildModelOptions(
-    serverConfig,
-    coordinatorModelSelection,
-    undefined,
-    projectId,
-  );
-  const coordinatorProviderGroups = groupByProvider(coordinatorModelOptions);
-  const selectedCoordinatorOption =
-    coordinatorModelOptions.find(
-      (option) =>
-        coordinatorModelSelection !== null &&
-        option.selection.instanceId === coordinatorModelSelection.instanceId &&
-        option.selection.model === coordinatorModelSelection.model,
-    ) ?? null;
-  const coordinatorOptionDescriptors = resolveProviderOptionDescriptors({
-    capabilities: selectedCoordinatorOption?.capabilities,
-    selections: coordinatorModelSelection?.options,
-  });
+  const coordinatorSlot = resolveModelSlot(coordinatorModelSelection);
   const coordinatorModelStatus = resolveCoordinatorModelStatus({
     configModelSelection: coordinatorModelSelection,
     coordinatorSession: snapshot.coordinatorSession,
   });
   const coordinatorConfiguredLabel = formatMobileCoordinatorModelLabel(
     coordinatorModelStatus.configuredModel,
-    coordinatorModelOptions,
+    coordinatorSlot.modelOptions,
   );
   const coordinatorActiveLabel = formatMobileCoordinatorModelLabel(
     coordinatorModelStatus.activeModel,
-    coordinatorModelOptions,
+    coordinatorSlot.modelOptions,
   );
   const coordinatorPrimaryLabel = formatMobileCoordinatorModelLabel(
     coordinatorModelStatus.returnToPrimaryTarget,
-    coordinatorModelOptions,
+    coordinatorSlot.modelOptions,
   );
   const coordinatorControlsDisabled = savingCoordinatorModel || config === null || !canUpdateConfig;
+
+  const workerModelPreferences: ProjectHubWorkerModelPreferences =
+    config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
+  const workerSlots = {
+    implementation: resolveModelSlot(workerModelPreferences.implementation),
+    review: resolveModelSlot(workerModelPreferences.review),
+  };
 
   const suppression = evaluateAttentionSuppression(
     policyNowMs,
@@ -377,7 +644,7 @@ export function ProjectHubSettingsSheet(props: {
       })
     ) {
       if (options?.closePicker) {
-        setCoordinatorPickerOpen(false);
+        setActiveModelPicker(null);
       }
       return true;
     }
@@ -395,7 +662,7 @@ export function ProjectHubSettingsSheet(props: {
       return false;
     }
     if (options?.closePicker) {
-      setCoordinatorPickerOpen(false);
+      setActiveModelPicker(null);
     }
     return true;
   };
@@ -404,11 +671,70 @@ export function ProjectHubSettingsSheet(props: {
     if (coordinatorModelSelection === null) return;
     const nextSelection = applyCoordinatorModelOptionChange({
       selection: coordinatorModelSelection,
-      descriptors: coordinatorOptionDescriptors,
+      descriptors: coordinatorSlot.optionDescriptors,
       change,
     });
     if (nextSelection === null) return;
     await handleSaveCoordinatorModel(nextSelection);
+  };
+
+  const handleSaveWorkerModel = async (
+    role: WorkerModelRole,
+    nextSelection: ModelSelection | null,
+    options?: { readonly closePicker?: boolean },
+  ): Promise<boolean> => {
+    if (!config || !canUpdateConfig) return false;
+    if (
+      shouldSkipWorkerModelSave({
+        currentSelection: workerModelPreferences[role],
+        nextSelection,
+      })
+    ) {
+      if (options?.closePicker) {
+        setActiveModelPicker(null);
+      }
+      return true;
+    }
+    setBusyWorkerRoles((prev) => {
+      const next = new Set(prev);
+      next.add(role);
+      return next;
+    });
+    const result = await updateConfig({
+      environmentId,
+      input: buildWorkerModelUpdateInput({ projectId, role, nextSelection }),
+    });
+    setBusyWorkerRoles((prev) => {
+      const next = new Set(prev);
+      next.delete(role);
+      return next;
+    });
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to update worker model preferences`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+      return false;
+    }
+    if (options?.closePicker) {
+      setActiveModelPicker(null);
+    }
+    return true;
+  };
+
+  const handleWorkerOptionChange = async (
+    role: WorkerModelRole,
+    change: ProviderOptionSelection,
+  ) => {
+    const selection = workerModelPreferences[role];
+    if (selection === null) return;
+    const nextSelection = applyCoordinatorModelOptionChange({
+      selection,
+      descriptors: workerSlots[role].optionDescriptors,
+      change,
+    });
+    if (nextSelection === null) return;
+    await handleSaveWorkerModel(role, nextSelection);
   };
 
   const handleSaveReviewPolicy = async (patch: ProjectHubReviewPolicyPatch) => {
@@ -447,11 +773,23 @@ export function ProjectHubSettingsSheet(props: {
 
   if (!props.open) return null;
 
+  const activeWorkerRoleItem =
+    activeModelPicker !== null && activeModelPicker !== "coordinator"
+      ? (WORKER_MODEL_ROLES.find((item) => item.role === activeModelPicker) ?? null)
+      : null;
+
   return (
     <>
       <Sheet
         title={gt`Hub settings`}
-        dismissDisabled={savingGoal || savingAttention || savingReviewPolicy || disablingHub}
+        dismissDisabled={
+          savingGoal ||
+          savingAttention ||
+          savingReviewPolicy ||
+          savingCoordinatorModel ||
+          busyWorkerRoles.size > 0 ||
+          disablingHub
+        }
         onClose={props.onClose}
       >
         <ScrollView
@@ -789,116 +1127,22 @@ export function ProjectHubSettingsSheet(props: {
             </View>
 
             <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
-              <Text textRole="caption" className="text-foreground-muted">
-                <T>
-                  Primary model for Coordinator sessions and rotations. Leave unset to inherit the
-                  project default.
-                </T>
-              </Text>
-
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Coordinator model`}
-                disabled={coordinatorControlsDisabled || coordinatorProviderGroups.length === 0}
-                onPress={() => setCoordinatorPickerOpen(true)}
-                className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-screen px-3 py-2.5 active:opacity-70"
-              >
-                <View className="min-w-0 flex-1 flex-row items-center gap-2.5">
-                  {selectedCoordinatorOption ? (
-                    <ProviderIcon
-                      iconUrl={selectedCoordinatorOption.providerIconUrl}
-                      provider={selectedCoordinatorOption.providerDriver}
-                      size={16}
-                    />
-                  ) : (
-                    <SymbolView
-                      name="robot"
-                      size={16}
-                      tintColorClassName="accent-foreground-muted"
-                    />
-                  )}
-                  <View className="min-w-0 flex-1 gap-0.5">
-                    <Text
-                      textRole="footnote"
-                      numberOfLines={1}
-                      className="font-t3-medium text-foreground"
-                    >
-                      {coordinatorConfiguredLabel ??
-                        gt({ context: "coordinator model preference unset" })`Inherit default`}
-                    </Text>
-                    {coordinatorProviderGroups.length === 0 ? (
-                      <Text textRole="caption" className="text-foreground-muted">
-                        <T>No providers available</T>
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-                {canUpdateConfig && coordinatorProviderGroups.length > 0 ? (
-                  <SymbolView
-                    name="chevron.right"
-                    size={14}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                ) : null}
-              </Pressable>
-
-              {coordinatorModelSelection !== null && coordinatorOptionDescriptors.length > 0 ? (
-                <View className="gap-2">
-                  {coordinatorOptionDescriptors.map((descriptor) => (
-                    <View key={descriptor.id} className="gap-1.5">
-                      <Text textRole="caption" className="text-foreground-muted">
-                        {descriptor.label}
-                      </Text>
-                      {descriptor.type === "select" ? (
-                        <View className="flex-row flex-wrap gap-1.5">
-                          {descriptor.options.map((option) => (
-                            <Chip
-                              key={option.id}
-                              label={option.label}
-                              size="small"
-                              selected={descriptor.currentValue === option.id}
-                              disabled={coordinatorControlsDisabled}
-                              onPress={() =>
-                                void handleCoordinatorOptionChange({
-                                  id: descriptor.id,
-                                  value: option.id,
-                                })
-                              }
-                            />
-                          ))}
-                        </View>
-                      ) : (
-                        <View className="flex-row flex-wrap gap-1.5">
-                          <Chip
-                            label={descriptor.currentValue ? gt`Enabled` : gt`Disabled`}
-                            size="small"
-                            selected={descriptor.currentValue === true}
-                            disabled={coordinatorControlsDisabled}
-                            onPress={() =>
-                              void handleCoordinatorOptionChange({
-                                id: descriptor.id,
-                                value: !descriptor.currentValue,
-                              })
-                            }
-                          />
-                        </View>
-                      )}
-                    </View>
-                  ))}
-                </View>
-              ) : null}
-
-              {coordinatorModelSelection !== null && canUpdateConfig ? (
-                <View className="flex-row flex-wrap gap-2">
-                  <Chip
-                    label={gt({ context: "clear model override" })`Clear`}
-                    icon="arrow.uturn.backward"
-                    size="small"
-                    disabled={coordinatorControlsDisabled}
-                    onPress={() => void handleSaveCoordinatorModel(null)}
-                  />
-                </View>
-              ) : null}
+              <ModelPreferenceControl
+                description={gt`Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.`}
+                pickerAccessibilityLabel={gt`Coordinator model`}
+                resetAccessibilityLabel={gt`Reset coordinator model to default`}
+                unsetLabel={gt({ context: "coordinator model preference unset" })`Inherit default`}
+                selection={coordinatorModelSelection}
+                selectedOption={coordinatorSlot.selectedOption}
+                configuredLabel={coordinatorConfiguredLabel}
+                optionDescriptors={coordinatorSlot.optionDescriptors}
+                hasProviders={coordinatorSlot.providerGroups.length > 0}
+                canUpdateConfig={canUpdateConfig}
+                disabled={coordinatorControlsDisabled}
+                onOpenPicker={() => setActiveModelPicker("coordinator")}
+                onOptionChange={(change) => void handleCoordinatorOptionChange(change)}
+                onClear={() => void handleSaveCoordinatorModel(null)}
+              />
 
               {coordinatorModelStatus.mode === "fallback_active" ? (
                 <View className="gap-2.5 rounded-xl border border-warning bg-warning/15 p-3">
@@ -974,6 +1218,51 @@ export function ProjectHubSettingsSheet(props: {
                   </T>
                 </Text>
               ) : null}
+            </View>
+          </View>
+
+          <View className="gap-2">
+            <View className="flex-row items-center justify-between gap-2 px-2">
+              <Text textRole="footnote" className="font-t3-medium text-foreground-muted">
+                <T>Worker Models</T>
+              </Text>
+            </View>
+
+            <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
+              {WORKER_MODEL_ROLES.map((roleItem, index) => {
+                const selection = workerModelPreferences[roleItem.role];
+                const slot = workerSlots[roleItem.role];
+                const roleDisabled =
+                  busyWorkerRoles.has(roleItem.role) || config === null || !canUpdateConfig;
+                return (
+                  <View
+                    key={roleItem.role}
+                    className={
+                      index === 0 ? "px-4 py-3.5" : "border-t border-border-subtle px-4 py-3.5"
+                    }
+                  >
+                    <ModelPreferenceControl
+                      title={resolveMessage(roleItem.title)}
+                      description={resolveMessage(roleItem.description)}
+                      pickerAccessibilityLabel={resolveMessage(roleItem.pickerAccessibilityLabel)}
+                      resetAccessibilityLabel={resolveMessage(roleItem.resetAccessibilityLabel)}
+                      unsetLabel={gt({ context: "worker model preference unset" })`Inherit default`}
+                      selection={selection}
+                      selectedOption={slot.selectedOption}
+                      configuredLabel={slot.configuredLabel}
+                      optionDescriptors={slot.optionDescriptors}
+                      hasProviders={slot.providerGroups.length > 0}
+                      canUpdateConfig={canUpdateConfig}
+                      disabled={roleDisabled}
+                      onOpenPicker={() => setActiveModelPicker(roleItem.role)}
+                      onOptionChange={(change) =>
+                        void handleWorkerOptionChange(roleItem.role, change)
+                      }
+                      onClear={() => void handleSaveWorkerModel(roleItem.role, null)}
+                    />
+                  </View>
+                );
+              })}
             </View>
           </View>
 
@@ -1153,76 +1442,38 @@ export function ProjectHubSettingsSheet(props: {
         </ScrollView>
       </Sheet>
 
-      {coordinatorPickerOpen ? (
-        <Sheet
+      {activeModelPicker === "coordinator" ? (
+        <ModelSelectionPickerSheet
           title={gt`Coordinator Model`}
-          dismissDisabled={savingCoordinatorModel}
-          onClose={() => setCoordinatorPickerOpen(false)}
-        >
-          <ScrollView
-            className="flex-1 bg-sheet"
-            contentContainerClassName="gap-4 px-4 py-4 pb-10"
-            contentInsetAdjustmentBehavior="automatic"
-          >
-            <View>
-              <SelectionRow
-                title={gt({ context: "coordinator model preference unset" })`Inherit default`}
-                subtitle={gt`Use the project default model for Coordinator sessions.`}
-                selected={coordinatorModelSelection === null}
-                isFirst
-                isLast
-                disabled={coordinatorControlsDisabled}
-                onPress={() => void handleSaveCoordinatorModel(null, { closePicker: true })}
-              />
-            </View>
-
-            {coordinatorProviderGroups.map((group) => (
-              <View key={group.providerKey} className="gap-1.5">
-                <Text
-                  textRole="caption"
-                  className="px-2 font-t3-semibold uppercase text-foreground-muted"
-                >
-                  {group.providerLabel}
-                </Text>
-                <View>
-                  {group.models.map((option, index) => {
-                    const isSelected =
-                      coordinatorModelSelection !== null &&
-                      option.selection.instanceId === coordinatorModelSelection.instanceId &&
-                      option.selection.model === coordinatorModelSelection.model;
-                    return (
-                      <SelectionRow
-                        key={option.key}
-                        title={option.label}
-                        subtitle={option.subtitle}
-                        leading={
-                          <ProviderIcon
-                            iconUrl={option.providerIconUrl}
-                            provider={option.providerDriver}
-                            size={18}
-                          />
-                        }
-                        selected={isSelected}
-                        isFirst={index === 0}
-                        isLast={index === group.models.length - 1}
-                        disabled={coordinatorControlsDisabled || option.isUnavailable}
-                        onPress={() =>
-                          void handleSaveCoordinatorModel(
-                            pickCoordinatorModelSelection(
-                              coordinatorModelSelection,
-                              option.selection,
-                            ),
-                            { closePicker: true },
-                          )
-                        }
-                      />
-                    );
-                  })}
-                </View>
-              </View>
-            ))}
-          </ScrollView>
-        </Sheet>
+          inheritTitle={gt({ context: "coordinator model preference unset" })`Inherit default`}
+          inheritSubtitle={gt`Use the project default model for Coordinator sessions.`}
+          selection={coordinatorModelSelection}
+          providerGroups={coordinatorSlot.providerGroups}
+          saving={savingCoordinatorModel}
+          disabled={coordinatorControlsDisabled}
+          onClose={() => setActiveModelPicker(null)}
+          onSelect={(nextSelection) =>
+            void handleSaveCoordinatorModel(nextSelection, { closePicker: true })
+          }
+        />
+      ) : activeWorkerRoleItem !== null ? (
+        <ModelSelectionPickerSheet
+          title={resolveMessage(activeWorkerRoleItem.title)}
+          inheritTitle={gt({ context: "worker model preference unset" })`Inherit default`}
+          inheritSubtitle={resolveMessage(activeWorkerRoleItem.inheritSubtitle)}
+          selection={workerModelPreferences[activeWorkerRoleItem.role]}
+          providerGroups={workerSlots[activeWorkerRoleItem.role].providerGroups}
+          saving={busyWorkerRoles.has(activeWorkerRoleItem.role)}
+          disabled={
+            busyWorkerRoles.has(activeWorkerRoleItem.role) || config === null || !canUpdateConfig
+          }
+          onClose={() => setActiveModelPicker(null)}
+          onSelect={(nextSelection) =>
+            void handleSaveWorkerModel(activeWorkerRoleItem.role, nextSelection, {
+              closePicker: true,
+            })
+          }
+        />
       ) : null}
     </>
   );

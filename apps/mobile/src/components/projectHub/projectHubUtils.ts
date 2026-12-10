@@ -132,6 +132,43 @@ export function formatHubTimestamp(
   return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
+const HABIT_RECONFIRMED_THRESHOLD_MS = 60 * 60_000;
+const RELATIVE_TIMESTAMP_MAX_DAYS = 14;
+
+export function formatHubTimestampWithDate(
+  iso: string | null | undefined,
+  resolve: MessageResolver = m,
+  nowMs: number = Date.now(),
+): string {
+  if (!iso) return "";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const nowYear = new Date(nowMs).getFullYear();
+  const shortDate = date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    ...(date.getFullYear() !== nowYear ? { year: "numeric" } : {}),
+  });
+  const absMs = Math.abs(nowMs - date.getTime());
+  const days = Math.round(Math.round(Math.round(absMs / 60_000) / 60) / 24);
+  if (days >= RELATIVE_TIMESTAMP_MAX_DAYS) {
+    return shortDate;
+  }
+  const relative = formatHubTimestamp(iso, resolve, nowMs);
+  return relative === shortDate ? shortDate : `${relative} · ${shortDate}`;
+}
+
+export function isHabitReconfirmedAfterCreation(
+  createdAt: string | null | undefined,
+  lastConfirmedAt: string | null | undefined,
+): boolean {
+  if (!createdAt || !lastConfirmedAt) return false;
+  const createdMs = Date.parse(createdAt);
+  const confirmedMs = Date.parse(lastConfirmedAt);
+  if (!Number.isFinite(createdMs) || !Number.isFinite(confirmedMs)) return false;
+  return confirmedMs - createdMs >= HABIT_RECONFIRMED_THRESHOLD_MS;
+}
+
 export const LEASE_EXPIRING_SOON_MS = 5 * 60_000;
 
 export type TaskLeaseAlert = "expired" | "expiring_soon" | null;
