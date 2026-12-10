@@ -96,14 +96,24 @@ it("renders markdown artifact with persistent UGC banner and submits abuse repor
   );
 
   await expect.element(screen.getByText("Architecture Spec")).toBeVisible();
+  const banner = document.querySelector<HTMLElement>('header[role="banner"]');
+  expect(banner).not.toBeNull();
   await expect
     .element(screen.getByText("User-generated content. Not affiliated with B3 Project Hub."))
     .toBeVisible();
   await expect
     .element(screen.getByText("Cloud snapshots stay online when the devbox sleeps."))
     .toBeVisible();
-  await expect.element(screen.getByText("Commenter", { exact: true })).toBeVisible();
   await expect.element(screen.getByRole("button", { name: "Sign in to comment" })).toBeVisible();
+
+  // Full metadata (summary, slug, badges, owner) lives in the Artifact details popover.
+  await userEvent.click(screen.getByRole("button", { name: "Artifact details" }));
+  await expect.element(page.getByText("Commenter", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("System architecture overview")).toBeVisible();
+  await expect.element(page.getByText("arch-spec", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Version v2")).toBeVisible();
+  await expect.element(page.getByText("Shared by Ben")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
 
   await userEvent.click(screen.getByRole("button", { name: "Report abuse" }));
   await expect
@@ -143,8 +153,16 @@ it("embeds HTML artifacts inside the strict cross-eTLD+1 sandbox iframe", async 
   );
 
   await expect.element(screen.getByText("Interactive Chart")).toBeVisible();
+  const banner = document.querySelector<HTMLElement>('header[role="banner"]');
   const iframe = document.querySelector("iframe");
+  expect(banner).not.toBeNull();
   expect(iframe).not.toBeNull();
+  expect(banner?.contains(iframe!)).toBe(false);
+  expect(iframe?.closest(".max-w-5xl")).toBeNull();
+  expect(iframe?.closest('[data-slot="scroll-area-viewport"]')).toBeNull();
+  expect(iframe?.className).toContain("h-full");
+  expect(iframe?.className).toContain("w-full");
+  expect(iframe?.className).not.toContain("h-[72vh]");
   expect(iframe?.getAttribute("src")).toMatch(
     /^https:\/\/sandbox\.b3tunnels\.dev\/frame#nonce=[0-9a-f]{32}$/u,
   );
@@ -479,7 +497,14 @@ it("renders pretty-printed JSON and authenticated image blobs", async () => {
     />,
   );
 
-  await expect.element(screen.getByAltText("Launch Screenshot")).toBeVisible();
+  const img = screen.getByAltText("Launch Screenshot");
+  await expect.element(img).toBeVisible();
+  const imgEl = document.querySelector<HTMLImageElement>('img[alt="Launch Screenshot"]');
+  expect(imgEl).not.toBeNull();
+  expect(imgEl?.closest(".max-w-5xl")).toBeNull();
+  expect(imgEl?.className).toContain("max-h-full");
+  expect(imgEl?.className).toContain("max-w-full");
+  expect(imgEl?.className).not.toContain("max-h-[75vh]");
   expect(authHeaders.length).toBeGreaterThanOrEqual(2);
   expect(authHeaders.every((header) => header === "Bearer clerk-jwt-xyz")).toBe(true);
 });
@@ -1057,7 +1082,7 @@ it("refreshes an open reviewer tab on live snapshot updates while preserving dra
   );
 
   // 1. Page loads at v1; reviewer starts drafting a comment.
-  await expect.element(screen.getByText("Version v1")).toBeVisible();
+  await expect.element(screen.getByText("v1", { exact: true })).toBeVisible();
   const composer = screen.getByRole("textbox", { name: "Document comment text" });
   await userEvent.type(composer, "Draft written on v1");
 
@@ -1067,7 +1092,7 @@ it("refreshes an open reviewer tab on live snapshot updates while preserving dra
   currentSeq = 2;
   await userEvent.click(screen.getByRole("button", { name: "Comment" }));
 
-  await expect.element(screen.getByText("Version v2")).toBeVisible();
+  await expect.element(screen.getByText("v2", { exact: true })).toBeVisible();
   await expect
     .element(
       screen.getByText(
@@ -1088,7 +1113,7 @@ it("refreshes an open reviewer tab on live snapshot updates while preserving dra
   currentSeq = 3;
   await userEvent.click(screen.getByRole("button", { name: "Refresh comments" }));
 
-  await expect.element(screen.getByText("Version v3")).toBeVisible();
+  await expect.element(screen.getByText("v3", { exact: true })).toBeVisible();
   await expect
     .element(
       screen.getByText(
@@ -1277,4 +1302,100 @@ it("keeps artifact and comments panes independently scrollable without clipping 
       artifactViewport.getBoundingClientRect().right - 1,
     );
   });
+});
+
+it("renders full-bleed HTML viewport below compact banner, reveals metadata in details popover, and expands when comments close", async () => {
+  const prevViewport = { width: window.innerWidth, height: window.innerHeight };
+  await page.viewport(1280, 720);
+  await using _restoreViewport = {
+    [Symbol.asyncDispose]: () => page.viewport(prevViewport.width, prevViewport.height),
+  };
+
+  const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/v1/shares/tok-html-full")) {
+      return new Response(
+        JSON.stringify(
+          makeShare({
+            shareId: "share-html-full",
+            slug: "wide-dashboard",
+            title: "Executive Telemetry Dashboard",
+            kind: "html",
+            mimeType: "text/html",
+            summary: "Full-width interactive benchmark table.",
+            ownerDisplayName: "Ben",
+            accessMode: "email_list",
+            effectiveRole: "owner",
+            publishedVersion: 4,
+            content: "<html><body><h1>Dashboard</h1></body></html>",
+          }),
+        ),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }
+    if (url.endsWith("/v1/shares/tok-html-full/comments")) {
+      const payload: RelayPublicShareCommentsListResponse = {
+        shareId: "share-html-full",
+        effectiveRole: "owner",
+        canComment: true,
+        isSignedIn: true,
+        comments: [],
+      };
+      return new Response(JSON.stringify(payload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("Not Found", { status: 404 });
+  });
+
+  const host = document.createElement("div");
+  host.style.width = "1280px";
+  host.style.height = "720px";
+  host.style.overflow = "hidden";
+
+  await using screen = await render(
+    <SharedArtifactPageContent
+      shareToken="tok-html-full"
+      auth={makeAuth({ isSignedIn: true, getToken: async () => "owner-jwt" })}
+      relayUrl={RELAY_URL}
+      sandboxOrigin={SANDBOX_ORIGIN}
+      fetchImpl={fetchImpl}
+    />,
+    { container: host },
+  );
+
+  await expect.element(screen.getByText("Executive Telemetry Dashboard")).toBeVisible();
+  await expect.element(screen.getByText("v4", { exact: true })).toBeVisible();
+
+  const banner = host.querySelector<HTMLElement>('header[role="banner"]');
+  const iframe = host.querySelector<HTMLIFrameElement>("iframe");
+  expect(banner).not.toBeNull();
+  expect(iframe).not.toBeNull();
+  expect(banner!.contains(iframe!)).toBe(false);
+  expect(banner!.getBoundingClientRect().height).toBeLessThanOrEqual(52);
+
+  // Comments rail starts open on the right; iframe fills the remaining split width and full height.
+  const openWidth = iframe!.getBoundingClientRect().width;
+  expect(openWidth).toBeGreaterThan(800);
+  expect(openWidth).toBeLessThan(1000);
+  expect(iframe!.getBoundingClientRect().height).toBeGreaterThanOrEqual(
+    720 - banner!.getBoundingClientRect().height - 2,
+  );
+
+  // Closing comments expands the iframe to 100% of host width.
+  await userEvent.click(screen.getByRole("button", { name: "Comments (0)" }));
+  await vi.waitFor(() => {
+    expect(iframe!.getBoundingClientRect().width).toBeGreaterThanOrEqual(1278);
+  });
+
+  // Opening Artifact details popover reveals verbose metadata and badges.
+  await userEvent.click(screen.getByRole("button", { name: "Artifact details" }));
+  await expect.element(page.getByText("Full-width interactive benchmark table.")).toBeVisible();
+  await expect.element(page.getByText("wide-dashboard", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Shared by Ben")).toBeVisible();
+  await expect.element(page.getByText("HTML", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Invited only", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Owner", { exact: true })).toBeVisible();
+  await expect.element(page.getByText("Version v4")).toBeVisible();
 });

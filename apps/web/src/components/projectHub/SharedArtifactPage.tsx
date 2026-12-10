@@ -23,6 +23,7 @@ import {
   AlertTriangleIcon,
   FlagIcon,
   GlobeIcon,
+  InfoIcon,
   LockIcon,
   LogInIcon,
   LogOutIcon,
@@ -48,6 +49,7 @@ import {
   DialogPopup,
   DialogTitle,
 } from "../ui/dialog";
+import { Popover, PopoverPopup, PopoverTitle, PopoverTrigger } from "../ui/popover";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Spinner } from "../ui/spinner";
@@ -232,17 +234,15 @@ function SharedHtmlSandboxFrame({ html, title, sandboxFrameUrl }: SharedHtmlSand
   }, [html, nonce]);
 
   return (
-    <div className="overflow-hidden rounded-lg border border-border bg-card">
-      <iframe
-        ref={iframeRef}
-        title={title}
-        src={frameSrc}
-        // Strict cross-eTLD+1 opaque-origin sandbox: no allow-same-origin, allow-top-navigation, allow-forms, or allow-popups.
-        sandbox="allow-scripts"
-        referrerPolicy="no-referrer"
-        className="h-[72vh] min-h-[420px] w-full border-0 bg-background"
-      />
-    </div>
+    <iframe
+      ref={iframeRef}
+      title={title}
+      src={frameSrc}
+      // Strict cross-eTLD+1 opaque-origin sandbox: no allow-same-origin, allow-top-navigation, allow-forms, or allow-popups.
+      sandbox="allow-scripts"
+      referrerPolicy="no-referrer"
+      className="block h-full min-h-0 w-full flex-1 border-0 bg-background"
+    />
   );
 }
 
@@ -293,15 +293,17 @@ function SharedImageViewer({ blobUrl, title, auth, fetchImpl }: SharedImageViewe
 
   if (loadFailed) {
     return (
-      <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive-foreground">
-        <T>Unable to load shared image.</T>
+      <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+        <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-sm text-destructive-foreground">
+          <T>Unable to load shared image.</T>
+        </div>
       </div>
     );
   }
 
   if (!objectUrl) {
     return (
-      <div className="flex items-center justify-center gap-2 rounded-lg border border-border bg-card py-12 text-xs text-muted-foreground">
+      <div className="flex min-h-0 flex-1 items-center justify-center gap-2 p-6 text-xs text-muted-foreground">
         <Spinner size="sm" />
         <T>Loading image...</T>
       </div>
@@ -309,8 +311,8 @@ function SharedImageViewer({ blobUrl, title, auth, fetchImpl }: SharedImageViewe
   }
 
   return (
-    <div className="flex justify-center rounded-lg border border-border bg-card p-4">
-      <img src={objectUrl} alt={title} className="max-h-[75vh] max-w-full rounded object-contain" />
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-hidden p-2">
+      <img src={objectUrl} alt={title} className="max-h-full max-w-full object-contain" />
     </div>
   );
 }
@@ -536,6 +538,81 @@ function formatSnapshotUpdatedNotice(gt: ReturnType<typeof useGT>, version: numb
   return gt`This artifact was updated to v${{ version }} and refreshed to the latest version. Review your highlight or resubmit.`;
 }
 
+function SharedArtifactDetailsPopover({ share }: { readonly share: RelayPublicShareViewResponse }) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+
+  return (
+    <Popover>
+      <PopoverTrigger
+        render={<Button size="icon-xs" variant="ghost" aria-label={gt`Artifact details`} />}
+      >
+        <InfoIcon />
+      </PopoverTrigger>
+      <PopoverPopup width="md" align="start" side="bottom">
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-col gap-2">
+            <PopoverTitle>
+              <span className="block break-words leading-snug">{share.title}</span>
+            </PopoverTitle>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="secondary" size="sm">
+                {artifactKindLabel(share.kind, resolveMessage)}
+              </Badge>
+              <Badge variant="outline" size="sm">
+                {share.accessMode === "public" ? (
+                  <>
+                    <GlobeIcon className="size-3" />
+                    <T>Public link</T>
+                  </>
+                ) : (
+                  <>
+                    <LockIcon className="size-3" />
+                    <T>Invited only</T>
+                  </>
+                )}
+              </Badge>
+              {share.effectiveRole === "commenter" ? (
+                <Badge variant="outline" size="sm">
+                  <T>Commenter</T>
+                </Badge>
+              ) : share.effectiveRole === "owner" ? (
+                <Badge variant="outline" size="sm">
+                  <T>Owner</T>
+                </Badge>
+              ) : null}
+            </div>
+          </div>
+
+          {share.summary ? (
+            <p className="text-xs leading-relaxed text-muted-foreground">{share.summary}</p>
+          ) : null}
+
+          <div className="flex flex-col gap-1 border-t border-border pt-2.5 text-xs text-muted-foreground">
+            <span className="font-mono break-all text-foreground/85">{share.slug}</span>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span>
+                <T>
+                  Version v<Var>{share.publishedVersion}</Var>
+                </T>
+              </span>
+              <span>{formatByteSize(share.contentByteSize)}</span>
+              <span>{formatHubTimestamp(share.updatedAt, resolveMessage)}</span>
+            </div>
+            {share.ownerDisplayName ? (
+              <span>
+                <T>
+                  Shared by <Var>{share.ownerDisplayName}</Var>
+                </T>
+              </span>
+            ) : null}
+          </div>
+        </div>
+      </PopoverPopup>
+    </Popover>
+  );
+}
+
 export function SharedArtifactPageContent({
   shareToken,
   auth,
@@ -545,7 +622,6 @@ export function SharedArtifactPageContent({
   fetchImpl = globalThis.fetch.bind(globalThis),
 }: SharedArtifactPageContentProps) {
   const gt = useGT();
-  const resolveMessage = useMessages();
   const relayUrl = relayUrlProp !== undefined ? relayUrlProp : resolveCloudPublicConfig().relayUrl;
   const sandboxOrigin = sandboxOriginProp ?? resolveSharedArtifactSandboxOrigin();
   const sandboxFrameUrl = sandboxFrameUrlProp ?? `${sandboxOrigin}${SHARED_ARTIFACT_SANDBOX_PATH}`;
@@ -1010,42 +1086,71 @@ export function SharedArtifactPageContent({
     setModeratingCommentId(null);
   };
 
+  const ugcNotice = (
+    <span className="inline-flex min-w-0 items-center gap-1 text-2xs text-muted-foreground">
+      <ShieldAlertIcon className="size-3 shrink-0" />
+      <span>
+        <T>User-generated content. Not affiliated with B3 Project Hub.</T>
+      </span>
+    </span>
+  );
+
   return (
     <div className="flex h-dvh max-h-full flex-col overflow-hidden bg-background pb-safe text-foreground">
       {/* Persistent unforgeable UGC header bar rendered outside any artifact iframe. */}
       <header
         role="banner"
-        className="z-20 flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-card/95 px-4 py-2 backdrop-blur-xs"
+        className="z-20 flex min-h-10 shrink-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-b border-border bg-card/95 px-3 py-1.5 backdrop-blur-xs"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+        <div
+          className={
+            readyShare
+              ? "flex min-w-[min(100%,14rem)] flex-1 items-center gap-2"
+              : "flex min-w-0 flex-wrap items-center gap-2"
+          }
+        >
           <Badge variant="secondary" size="sm">
             <T>Shared Artifact</T>
           </Badge>
-          <span className="inline-flex items-center gap-1.5 text-muted-foreground">
-            <ShieldAlertIcon className="size-3.5 shrink-0" />
-            <T>User-generated content. Not affiliated with B3 Project Hub.</T>
-          </span>
+          {readyShare ? (
+            <>
+              <h1 className="min-w-0 truncate text-sm font-medium text-foreground">
+                {readyShare.title}
+              </h1>
+              <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                v{readyShare.publishedVersion}
+              </span>
+              <SharedArtifactDetailsPopover share={readyShare} />
+            </>
+          ) : (
+            ugcNotice
+          )}
         </div>
-        <div className="flex items-center gap-2">
-          {showCommentsSection ? (
-            <Button
-              size="xs"
-              variant={commentsPanelOpen ? "secondary" : "outline"}
-              onClick={() => setCommentsPanelOpen((prev) => !prev)}
-            >
-              <MessageSquareIcon />
-              <T>
-                Comments (<Var>{openCommentCount}</Var>)
-              </T>
-            </Button>
-          ) : null}
-          {readyShare && normalizedRelayUrl ? (
-            <Button size="xs" variant="outline" onClick={() => setReportOpen(true)}>
-              <FlagIcon />
-              <T>Report abuse</T>
-            </Button>
-          ) : null}
-        </div>
+        {readyShare ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            {ugcNotice}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {showCommentsSection ? (
+                <Button
+                  size="xs"
+                  variant={commentsPanelOpen ? "secondary" : "outline"}
+                  onClick={() => setCommentsPanelOpen((prev) => !prev)}
+                >
+                  <MessageSquareIcon />
+                  <T>
+                    Comments (<Var>{openCommentCount}</Var>)
+                  </T>
+                </Button>
+              ) : null}
+              {normalizedRelayUrl ? (
+                <Button size="xs" variant="outline" onClick={() => setReportOpen(true)}>
+                  <FlagIcon />
+                  <T>Report abuse</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col">
@@ -1129,109 +1234,64 @@ export function SharedArtifactPageContent({
           </div>
         ) : (
           <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-            <ScrollArea className="min-h-0 min-w-0 flex-1">
-              <div className="mx-auto flex w-full max-w-5xl flex-col gap-4 px-4 py-6 sm:px-6">
-                <div className="flex flex-col gap-2 border-b border-border pb-4">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h1 className="text-lg font-semibold text-foreground">{state.share.title}</h1>
-                    <Badge variant="secondary" size="sm">
-                      {artifactKindLabel(state.share.kind, resolveMessage)}
-                    </Badge>
-                    <Badge variant="outline" size="sm">
-                      {state.share.accessMode === "public" ? (
-                        <>
-                          <GlobeIcon className="size-3" />
-                          <T>Public link</T>
-                        </>
-                      ) : (
-                        <>
-                          <LockIcon className="size-3" />
-                          <T>Invited only</T>
-                        </>
-                      )}
-                    </Badge>
-                    {state.share.effectiveRole === "commenter" ? (
-                      <Badge variant="outline" size="sm">
-                        <T>Commenter</T>
-                      </Badge>
-                    ) : state.share.effectiveRole === "owner" ? (
-                      <Badge variant="outline" size="sm">
-                        <T>Owner</T>
-                      </Badge>
-                    ) : null}
-                  </div>
-                  {state.share.summary ? (
-                    <p className="text-sm text-muted-foreground">{state.share.summary}</p>
-                  ) : null}
-                  <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-                    <span className="font-mono">{state.share.slug}</span>
-                    <span>
-                      <T>
-                        Version v<Var>{state.share.publishedVersion}</Var>
-                      </T>
-                    </span>
-                    <span>{formatByteSize(state.share.contentByteSize)}</span>
-                    <span>{formatHubTimestamp(state.share.updatedAt, resolveMessage)}</span>
-                    {state.share.ownerDisplayName ? (
-                      <span>
-                        <T>
-                          Shared by <Var>{state.share.ownerDisplayName}</Var>
-                        </T>
-                      </span>
-                    ) : null}
-                  </div>
+            {state.share.kind === "html" ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                <SharedHtmlSandboxFrame
+                  key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
+                  html={state.share.content ?? ""}
+                  title={state.share.title}
+                  sandboxFrameUrl={sandboxFrameUrl}
+                />
+              </div>
+            ) : state.share.kind === "image" ? (
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <SharedImageViewer
+                  key={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob:${state.share.snapshotSeq}`}
+                  blobUrl={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob`}
+                  title={state.share.title}
+                  auth={auth}
+                  fetchImpl={fetchImpl}
+                />
+              </div>
+            ) : state.share.kind === "markdown" ? (
+              <ScrollArea className="min-h-0 min-w-0 flex-1">
+                <div className="mx-auto w-full max-w-4xl px-4 py-4 sm:px-6">
+                  <ArtifactMarkdownAnnotator
+                    artifactKey={`${state.share.shareId}:${state.share.snapshotSeq}`}
+                    artifactVersion={state.share.publishedVersion}
+                    markdown={state.share.content ?? ""}
+                    cwd={undefined}
+                    threads={commentThreads}
+                    showResolved={showResolvedComments}
+                    activeThreadId={activeThreadId}
+                    scrollTarget={scrollTarget}
+                    pendingDraftAnchor={pendingDraftAnchor}
+                    canComment={canCommentNow}
+                    onStartComment={(selector) => {
+                      setPendingDraftAnchor(selector);
+                      setCommentsPanelOpen(true);
+                    }}
+                    onSelectThread={(anchorId) => {
+                      setActiveThreadId(anchorId);
+                      setCommentsPanelOpen(true);
+                    }}
+                    onAnchorsResolved={handleAnchorsResolved}
+                  />
                 </div>
-
-                {state.share.kind === "markdown" ? (
-                  <div className="rounded-lg border border-border bg-card p-6">
-                    <ArtifactMarkdownAnnotator
-                      artifactKey={`${state.share.shareId}:${state.share.snapshotSeq}`}
-                      artifactVersion={state.share.publishedVersion}
-                      markdown={state.share.content ?? ""}
-                      cwd={undefined}
-                      threads={commentThreads}
-                      showResolved={showResolvedComments}
-                      activeThreadId={activeThreadId}
-                      scrollTarget={scrollTarget}
-                      pendingDraftAnchor={pendingDraftAnchor}
-                      canComment={canCommentNow}
-                      onStartComment={(selector) => {
-                        setPendingDraftAnchor(selector);
-                        setCommentsPanelOpen(true);
-                      }}
-                      onSelectThread={(anchorId) => {
-                        setActiveThreadId(anchorId);
-                        setCommentsPanelOpen(true);
-                      }}
-                      onAnchorsResolved={handleAnchorsResolved}
-                    />
-                  </div>
-                ) : state.share.kind === "html" ? (
-                  <SharedHtmlSandboxFrame
-                    key={`${sandboxFrameUrl}:${state.share.shareId}:${state.share.snapshotSeq}`}
-                    html={state.share.content ?? ""}
-                    title={state.share.title}
-                    sandboxFrameUrl={sandboxFrameUrl}
-                  />
-                ) : state.share.kind === "image" ? (
-                  <SharedImageViewer
-                    key={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob:${state.share.snapshotSeq}`}
-                    blobUrl={`${normalizedRelayUrl}/v1/shares/${encodeURIComponent(shareToken)}/blob`}
-                    title={state.share.title}
-                    auth={auth}
-                    fetchImpl={fetchImpl}
-                  />
-                ) : (
-                  <pre className="overflow-x-auto whitespace-pre-wrap rounded-lg border border-border bg-card p-4 font-mono text-xs text-foreground">
+              </ScrollArea>
+            ) : (
+              <ScrollArea className="min-h-0 min-w-0 flex-1">
+                <div className="w-full p-3 sm:p-4">
+                  <pre className="overflow-x-auto whitespace-pre-wrap rounded-md border border-border bg-card p-4 font-mono text-xs text-foreground">
                     <code>
                       {state.share.kind === "json"
                         ? formatJsonContent(state.share.content ?? "")
                         : (state.share.content ?? "")}
                     </code>
                   </pre>
-                )}
-              </div>
-            </ScrollArea>
+                </div>
+              </ScrollArea>
+            )}
 
             {showCommentsSection && commentsPanelOpen ? (
               <aside
