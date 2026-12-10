@@ -101,11 +101,11 @@ const WORKER_MODEL_ROLES: ReadonlyArray<{
     role: "review",
     title: msg("Code Review Worker"),
     description: msg(
-      "Model for independent code review workers. Leave unset to inherit the Implementation or project default.",
+      "Model for independent code review workers. Leave unset to inherit the default model.",
     ),
     pickerAccessibilityLabel: msg("Code review worker model"),
     resetAccessibilityLabel: msg("Reset code review worker model to default"),
-    inheritSubtitle: msg("Inherit the Implementation or project default model."),
+    inheritSubtitle: msg("Inherit the Coordinator or project default model."),
   },
 ];
 
