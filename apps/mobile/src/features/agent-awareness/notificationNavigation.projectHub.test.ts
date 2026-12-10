@@ -36,10 +36,14 @@ afterEach(() => {
 });
 
 describe("extractAgentNotificationDeepLink", () => {
-  it("extracts Project Hub Overview deep links and ignores invalid Project Hub tabs", () => {
+  it("extracts Project Hub Inbox deep links, aliases legacy overview links, and ignores invalid tabs", () => {
+    expect(
+      encodeProjectHubDeepLink({ environmentId: "env 1", projectId: "proj/2", tab: "inbox" }),
+    ).toBe("/project-hub/env%201/proj%2F2/inbox");
+
     expect(
       encodeProjectHubDeepLink({ environmentId: "env 1", projectId: "proj/2", tab: "overview" }),
-    ).toBe("/project-hub/env%201/proj%2F2/overview");
+    ).toBe("/project-hub/env%201/proj%2F2/inbox");
 
     expect(
       extractAgentNotificationDeepLink(
@@ -51,7 +55,7 @@ describe("extractAgentNotificationDeepLink", () => {
           deepLink: "/project-hub/env-devbox/proj-1/overview",
         }),
       ),
-    ).toBe("/project-hub/env-devbox/proj-1/overview");
+    ).toBe("/project-hub/env-devbox/proj-1/inbox");
 
     expect(
       extractAgentNotificationDeepLink(
@@ -61,7 +65,7 @@ describe("extractAgentNotificationDeepLink", () => {
           projectId: "proj-1",
         }),
       ),
-    ).toBe("/project-hub/env-devbox/proj-1/overview");
+    ).toBe("/project-hub/env-devbox/proj-1/inbox");
 
     expect(
       extractAgentNotificationDeepLink(
@@ -82,7 +86,7 @@ describe("extractAgentNotificationDeepLink", () => {
     }).notification as Parameters<typeof foregroundNotificationBehavior>[0];
 
     expect(projectHubDeepLinkOnScreen("/project-hub/env-devbox/proj-1?linkEventId=2")).toBe(
-      "/project-hub/env-devbox/proj-1/overview",
+      "/project-hub/env-devbox/proj-1/inbox",
     );
     expect(
       foregroundNotificationBehavior(
@@ -109,15 +113,15 @@ describe("extractAgentNotificationDeepLink", () => {
     const ownerA = Symbol("workspace-a");
     const ownerB = Symbol("workspace-b");
 
-    // 1. Open on Overview, then switch manually to Board while route pathname stays at Overview.
+    // 1. Open on Inbox (even via legacy overview path), then switch manually to Board.
     recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/overview");
     setVisibleProjectHubPane(ownerA, {
       environmentId: "env-devbox",
       projectId: "proj-1",
-      tab: "overview",
+      tab: "inbox",
       hubVisible: true,
     });
-    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/inbox");
     expect(
       foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
         .shouldShowBanner,
@@ -151,20 +155,20 @@ describe("extractAgentNotificationDeepLink", () => {
     setVisibleProjectHubPane(ownerA, {
       environmentId: "env-devbox",
       projectId: "proj-1",
-      tab: "overview",
+      tab: "inbox",
       hubVisible: true,
     });
-    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/inbox");
     expect(
       foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
         .shouldShowBanner,
     ).toBe(false);
 
-    // 3. On compact screens, hiding the Hub pane (switching to Thread pane) stops suppressing Overview alerts.
+    // 3. On compact screens, hiding the Hub pane (switching to Thread pane) stops suppressing Inbox alerts.
     setVisibleProjectHubPane(ownerA, {
       environmentId: "env-devbox",
       projectId: "proj-1",
-      tab: "overview",
+      tab: "inbox",
       hubVisible: false,
     });
     expect(getAgentNotificationDeepLinkOnScreen()).toBeNull();
@@ -177,7 +181,7 @@ describe("extractAgentNotificationDeepLink", () => {
     setVisibleProjectHubPane(ownerA, {
       environmentId: "env-devbox",
       projectId: "proj-1",
-      tab: "overview",
+      tab: "inbox",
       hubVisible: true,
     });
     recordAgentNotificationPathname("/threads/env-devbox/thread-9");
@@ -188,15 +192,15 @@ describe("extractAgentNotificationDeepLink", () => {
     ).toBe(true);
 
     // 5. Out-of-order unmount of an older workspace never clobbers a newer mounted workspace, and unmount clears suppression.
-    recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/overview");
+    recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/inbox");
     setVisibleProjectHubPane(ownerB, {
       environmentId: "env-devbox",
       projectId: "proj-1",
-      tab: "overview",
+      tab: "inbox",
       hubVisible: true,
     });
     clearVisibleProjectHubPane(ownerA);
-    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/inbox");
 
     clearVisibleProjectHubPane(ownerB);
     expect(getAgentNotificationDeepLinkOnScreen()).toBeNull();
@@ -225,7 +229,7 @@ describe("extractAgentNotificationDeepLink", () => {
       setVisibleProjectHubPane(owner, {
         environmentId: "env-devbox",
         projectId: "proj-1",
-        tab: "overview",
+        tab: "inbox",
         hubVisible: true,
       });
       expect(
@@ -289,7 +293,7 @@ describe("extractAgentNotificationDeepLink", () => {
       setVisibleProjectHubPane(owner, {
         environmentId: "env-devbox",
         projectId: "proj-1",
-        tab: "overview",
+        tab: "inbox",
         hubVisible: false,
       });
       expect(getAgentNotificationDeepLinkOnScreen()).toBeNull();
@@ -341,7 +345,7 @@ describe("extractAgentNotificationDeepLink", () => {
       setVisibleProjectHubPane(owner, {
         environmentId: "env-devbox",
         projectId: "proj-1",
-        tab: "overview",
+        tab: "inbox",
         hubVisible: true,
       });
       expect(
@@ -392,9 +396,7 @@ describe("extractAgentNotificationDeepLink", () => {
         topRouteIsOverlay: false,
         topRouteIsFullscreenModal: false,
       });
-      expect(getAgentNotificationDeepLinkOnScreen()).toBe(
-        "/project-hub/env-devbox/proj-1/overview",
-      );
+      expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/inbox");
       expect(
         foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
           .shouldShowBanner,
@@ -425,7 +427,7 @@ describe("routeAgentNotificationResponseOnce", () => {
     // The live listener reports the same cold-start tap again.
     handleResponse(response);
 
-    expect(navigate).toHaveBeenCalledExactlyOnceWith("/project-hub/env/proj/overview");
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("/project-hub/env/proj/inbox");
     expect(onResponse).toHaveBeenCalledExactlyOnceWith(response);
     expect(navigate.mock.invocationCallOrder[0]).toBeLessThan(
       onResponse.mock.invocationCallOrder[0]!,

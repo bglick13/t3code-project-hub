@@ -313,7 +313,7 @@ it("focuses the desktop window and opens the Project Hub overview/outbox tab whe
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/project-hub/$environmentId/$projectId",
     params: { environmentId: remoteEnvId, projectId },
-    search: { tab: "overview" },
+    search: { tab: "inbox" },
   });
 });
 
@@ -411,7 +411,7 @@ it("closes open Project Hub desktop notifications on window focus and closes toa
   expect(state.navigate).toHaveBeenCalledWith({
     to: "/project-hub/$environmentId/$projectId",
     params: { environmentId: envId, projectId },
-    search: { tab: "overview" },
+    search: { tab: "inbox" },
   });
 
   // Navigating to the hub closes any remaining toast for that hub.
@@ -859,7 +859,7 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
     await router.load();
   });
   await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
-  expect(router.state.location.search.tab).toBe("overview");
+  expect(router.state.location.search.tab).toBe("inbox");
 
   // (d) Browser Back to the original no-tab URL resets the active tab from Overview back to Threads.
   await act(async () => {
@@ -906,5 +906,5 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
   });
   await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
   await expect.element(page.getByTestId("embedded-thread-worker-1")).not.toBeInTheDocument();
-  expect(router.state.location.search.tab).toBe("overview");
+  expect(router.state.location.search.tab).toBe("inbox");
 });

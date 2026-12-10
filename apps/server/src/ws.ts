@@ -3717,6 +3717,10 @@ export const layerWsRpc = (
           projectHub
             .markOutboxRead(input.projectId, input.messageId)
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxMarkAllRead]: (input) =>
+          projectHub
+            .markAllOutboxRead(input.projectId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubOutboxDismiss]: (input) =>
           projectHub
             .dismissOutbox(input.projectId, input.messageId)

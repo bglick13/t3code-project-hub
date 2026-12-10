@@ -24302,7 +24302,6 @@
   "ffe21442a8f30f94": "Failed to wake coordinator",
   "c6b6c27a1255b57e": "Zusammenfassung",
   "95f3e66657555b42": "Zusammenfassung schließen",
-  "330d857c13a2ce98": "Project metrics",
   "198746f5066b2754": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "e8cf63e20a4ca639": "Project goal",
   "604b316fe77f1241": ["Updated ", ["when"]],
@@ -24602,7 +24601,6 @@
   "d2ba7eb85d867371": "Arbeitsspeicher",
   "effc7ac3cd09fe7d": "Artifacts",
   "ba935a122264ca36": "Automatisierung",
-  "3ac42a97a191eade": "Übersicht",
   "5067aae525269552": "in <1m",
   "0d54dc0b70e86b13": ["in ", ["mins"], " Min."],
   "79044454fa24e783": ["vor ", ["mins"], " Min."],
@@ -25702,33 +25700,8 @@
     },
     "."
   ],
-  "dd84fda29fd599d2": "blockiert",
-  "8227a9141cd1fafa": "ungelesen",
-  "170a848b89be2485": "in Prüfung",
-  "be5b9f5b3b2d943e": "in Arbeit",
-  "c558889665db9534": "bereit",
-  "2e13898d6da1c22f": "Speicher",
-  "3de992009e1b03db": "Artefakte",
-  "c575c6bd0b32e5cc": "ausstehender Posteingang",
-  "37f3ed08493bb8a2": "Hub-Einstellungen",
-  "10d803caf7a59871": "Erfordert Aufmerksamkeit",
   "53b819d2fa81dd3e": "Projektziel",
-  "be2c29bdb6b198a0": [
-    "Hinweise: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "95de7a81c455921f": [
-    "Koordinator: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "7c35929553592075": "Hub-Einstellungen",
-  "062a596cfb61f53e": "Benachrichtigungsfrequenz, Modellüberschreibungen und Lebenszyklus des Projekt-Hubs.",
   "7c05bfe59c70f2da": [
     "Für diese Sitzung pausiert bis",
     " ",
@@ -25786,5 +25759,12 @@
   "1db3b0c88d4208e3": "Zu Alle Aktivitäten wechseln",
   "cff8aa21aae95994": "Es werden Nachrichten für dich angezeigt. Wechsle zu Alle Aktivitäten, um Hintergrundaktualisierungen zu sehen.",
   "aad5a5d9845ece1b": [["title"], " erledigen"],
-  "a7795d3f8e482c38": ["Erledigt-Status von ", ["title"], " aufheben"]
+  "a7795d3f8e482c38": ["Erledigt-Status von ", ["title"], " aufheben"],
+  "6b9a9361bbf3da0a": "Posteingang",
+  "738301b39ab9ba3d": "Posteingang",
+  "01e0499110394de2": "Alle als gelesen markieren",
+  "78d83393d689e746": "Board öffnen",
+  "1abdb63867acd126": "Artefakt öffnen",
+  "daeb6cea59afc1ab": "Hub-Einstellungen",
+  "efe81b69760eaa47": "Projektziel, Benachrichtigungsfrequenz, Modell-Überschreibungen und Lebenszyklus des Projekt-Hubs."
 }

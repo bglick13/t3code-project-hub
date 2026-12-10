@@ -17,24 +17,19 @@ import { msg, type Msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { serverEnvironment } from "../../state/server";
 
-export type ProjectHubTab =
-  | "threads"
-  | "board"
-  | "memory"
-  | "artifacts"
-  | "automation"
-  | "overview";
+export type ProjectHubTab = "inbox" | "threads" | "board" | "memory" | "artifacts" | "automation";
 
 const PROJECT_HUB_TAB_SET: ReadonlySet<string> = new Set<ProjectHubTab>([
+  "inbox",
   "threads",
   "board",
   "memory",
   "artifacts",
   "automation",
-  "overview",
 ]);
 
 export function parseProjectHubTab(raw: unknown): ProjectHubTab | undefined {
+  if (raw === "overview") return "inbox";
   return typeof raw === "string" && PROJECT_HUB_TAB_SET.has(raw)
     ? (raw as ProjectHubTab)
     : undefined;
@@ -94,12 +89,12 @@ export const PROJECT_HUB_TABS: ReadonlyArray<{
   readonly value: ProjectHubTab;
   readonly label: string | Msg;
 }> = [
+  { value: "inbox", label: msg({ context: "Project Hub tab" })`Inbox` },
   { value: "threads", label: msg({ context: "Project Hub tab" })`Threads` },
   { value: "board", label: msg({ context: "Project Hub tab" })`Board` },
   { value: "memory", label: msg({ context: "Project Hub tab" })`Memory` },
   { value: "artifacts", label: msg({ context: "Project Hub tab" })`Artifacts` },
   { value: "automation", label: msg({ context: "Project Hub tab" })`Automation` },
-  { value: "overview", label: msg({ context: "Project Hub tab" })`Overview` },
 ];
 
 export function projectHubSummaryKey(environmentId: EnvironmentId, projectId: string): string {

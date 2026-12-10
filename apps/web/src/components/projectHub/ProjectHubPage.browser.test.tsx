@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  ThreadId,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
@@ -693,11 +694,11 @@ it("preserves Catch-Up Brief when requestedTab changes while acknowledgeVisit is
     },
   });
 
-  // Stays on Board tab (does not yank away), shows Brief badge on Overview, and preserves brief!
+  // Stays on Board tab (does not yank away), shows Brief badge on Inbox, and preserves brief!
   await expect.element(page.getByTestId("board-tab")).toBeVisible();
   await expect.element(page.getByText("Brief")).toBeVisible();
 
-  await userEvent.click(page.getByRole("button", { name: /Overview/i }));
+  await userEvent.click(page.getByRole("button", { name: /Inbox/i }));
   await expect.element(page.getByText("Catch-Up Brief")).toBeVisible();
   await expect
     .element(page.getByText("#7 Preserve catch-up brief across StrictMode"))
@@ -1281,4 +1282,95 @@ it("preserves Command Palette focus requests across the initial Hub loading stat
       expect(registry.get(projectHubTabFocusRequestAtom)).toBeNull();
     });
   }
+});
+
+it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate Coordinator questions in split view, and opens Hub Settings from any tab via the pinned gear", async () => {
+  await page.viewport(1280, 800);
+  const now = "2026-12-10T10:00:00.000Z";
+  const baseSnapshot = makeSnapshot(LOCAL_PROJECT_ID, true);
+  const snapshotWithUnread: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    config:
+      baseSnapshot.config === null
+        ? null
+        : {
+            ...baseSnapshot.config,
+            coordinatorThreadId: ThreadId.make("thread-coord-option-c"),
+          },
+    outbox: [
+      {
+        id: "outbox-q-1",
+        projectId: LOCAL_PROJECT_ID,
+        level: "urgent",
+        title: "Approve Option C rollout",
+        body: "Confirm shipping Inbox tab #1.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        options: [
+          { id: "ship", label: "Ship it", recommended: true },
+          { id: "hold", label: "Hold" },
+        ],
+        answer: null,
+        deliverAfter: null,
+        deliveredAt: now,
+        readAt: null,
+        createdAt: now,
+      },
+    ],
+    timers: [
+      {
+        id: "timer-daily",
+        projectId: LOCAL_PROJECT_ID,
+        kind: "fixed_time",
+        title: "Daily Release Watch",
+        promptHint: "Check release health",
+        schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+        cancelOnEventKey: null,
+        enabled: true,
+        nextFireAt: "2099-01-01T09:00:00.000Z",
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubSplitWorkspace
+        environmentId={LOCAL_ENV_ID}
+        projectId={LOCAL_PROJECT_ID}
+        projectName="T3 Code"
+        workspaceRoot="/tmp/t3code"
+        snapshot={snapshotWithUnread}
+        navigationKey="option-c-unread-default"
+        focusRequest={null}
+        environmentOptions={[]}
+        onSelectEnvironment={() => {}}
+      />
+    </div>,
+  );
+
+  // Without requestedTab, unread Outbox opens straight onto Inbox (tab #1) and hides duplicate Coordinator question banner in split view.
+  await expect.element(screen.getByText("Approve Option C rollout")).toBeVisible();
+  expect(screen.getByRole("region", { name: "Coordinator questions" }).query()).toBeNull();
+
+  // Switching to Threads reveals Coordinator questions in the Coordinator pane.
+  const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
+  await userEvent.click(tabGroup.getByRole("button", { name: /Threads/ }));
+  await expect.element(screen.getByRole("region", { name: "Coordinator questions" })).toBeVisible();
+
+  // Pinned Hub settings gear opens Hub Settings sheet (with Project Goal) from Threads without switching tabs.
+  await userEvent.click(screen.getByRole("button", { name: "Hub settings" }));
+  await expect.element(page.getByText("Hub Settings")).toBeVisible();
+  await expect.element(page.getByLabelText("Project goal")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByText("Hub Settings")).not.toBeInTheDocument();
+  await expect
+    .element(tabGroup.getByRole("button", { name: /Threads/ }))
+    .toHaveAttribute("aria-pressed", "true");
 });

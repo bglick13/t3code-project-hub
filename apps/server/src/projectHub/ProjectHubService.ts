@@ -705,6 +705,9 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       messageId: string,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
+    readonly markAllOutboxRead: (
+      projectId: ProjectId,
+    ) => Effect.Effect<{ readonly markedCount: number }, ProjectHubDomainError>;
     readonly dismissOutbox: (
       projectId: ProjectId,
       messageId: string,
@@ -4016,6 +4019,7 @@ const make = Effect.gen(function* () {
     listOutboxPage: outbox.listPage,
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
+    markAllOutboxRead: outbox.markAllRead,
     dismissOutbox: outbox.dismiss,
     // Under the project lock, so a drain or rotation sees an answer entirely before or after it.
     answerOutbox: Effect.fn("ProjectHubService.answerOutbox")(function* (input) {
@@ -4229,6 +4233,7 @@ export const layerDisabled = Layer.succeed(
     }),
     publishOutbox: disabledFail,
     markOutboxRead: disabledFail,
+    markAllOutboxRead: disabledFail,
     dismissOutbox: disabledFail,
     answerOutbox: disabledFail,
     triggerDream: disabledFail,

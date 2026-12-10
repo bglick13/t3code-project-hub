@@ -15690,19 +15690,6 @@
   "d5b2b4436d9f0f28": "Model koordynatora",
   "e10760e1963552d1": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
   "2c2b437431e4cd1d": "Brak dostępnych dostawców",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -15734,7 +15721,6 @@
   "36c41d0d11bf948e": "Strefa czasowa (opcjonalnie)",
   "41dfb2b206ae1806": "Godzina rozpoczęcia i zakończenia muszą się różnić.",
   "5790f6be26474bf2": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
-  "fa98c79005d67207": "Outbox",
   "e31af8cf3fec2376": "Brak wiadomości w Outbox.",
   "41dcc83157ad275b": "Zatrzymuje wybudzenia Coordinatora i zaplanowane timery dla tego projektu. Wszystkie dane Memory, Board, Artifacts i ustawienia pozostają nienaruszone, więc możesz włączyć Hub ponownie w dowolnym momencie.",
   "bad1a3ceba8f76d1": "Wątek workera",
@@ -15749,7 +15735,6 @@
   "2e43360fd0ef13e1": "Utwórz wątek Koordynatora",
   "47c8eb0cdb708ecc": "Project Hub nie jest dostępny w tym środowisku",
   "10b398d0e0cfd5e9": "Ten serwer nie zgłasza obsługi Project Hub. Zaktualizuj go do wersji z włączonym Project Hub, aby korzystać z tej przestrzeni roboczej.",
-  "3ac42a97a191eade": "Przegląd",
   "081f0674287a720d": "Board",
   "d2ba7eb85d867371": "Pamięć",
   "effc7ac3cd09fe7d": "Artefakty",
@@ -15961,7 +15946,6 @@
   "339949d9edb7107b": "Zaplanowane automatyzacje",
   "53725c37920083e5": "Nowa",
   "285e645e9534a304": "Zaplanuj cykliczne kontrole, codzienne podsumowania lub jednorazowe działania następcze dla tego projektu.",
-  "e4f9da8032780cbe": [["mode"], " · Maks. ", ["rounds"], " rund przeglądu"],
   "792a5a0c72dd716a": "Wybierz datę i godzinę w przyszłości.",
   "e7b842e0ffdf590b": [
     [
@@ -16345,13 +16329,8 @@
   "f86b325acc1b8d29": "Dla mnie",
   "e674e3729006eead": "Ukryj",
   "1faab9dedcc174db": "Pokaż",
-  "320ccb49498edcc0": ["Wszystkie wątki (", ["count"], ")"],
-  "77b7474f58da2abe": ["Wszystkie ", ["count"], " →"],
   "26ea1bc60a71e117": "Czeka na Ciebie",
-  "2a020abb4be87add": ["Workerzy: ", ["count"]],
   "5d2c42a3e865399f": "Wszystko sprawdzone · 0 nieprzeczytanych",
-  "fe938b7321682c8c": "Aktywne wątki",
-  "8de35d907698b144": "Brak aktywnych wątków workerów",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " w toku · ",
@@ -16380,18 +16359,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decyzja czeka · odpowiedz w Przeglądzie"],
-        "few": [["count"], " decyzje czekają · odpowiedz w Przeglądzie"],
-        "many": [["count"], " decyzji czeka · odpowiedz w Przeglądzie"],
-        "other": [["count"], " decyzji czeka · odpowiedz w Przeglądzie"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Zamień panele",
   "ea7800c92f6c5bd3": "Wątki",
   "038370608bf2d668": "Coordinator po lewej",
@@ -16552,17 +16519,11 @@
   "c0beddfa1f2c9a0b": "Kanał",
   "f84c7cb1caf887ef": "Filtruj etykiety",
   "4f113bb0bc732b3d": "Wyczyść",
-  "5a42afbd6757501c": "Workerzy",
-  "cc5bfc6456de8659": ["Gotowe: ", ["count"]],
-  "ba5924d6fa1fde94": "W toku",
-  "ab9844c7a84c2c12": ["W toku: ", ["count"]],
-  "bd4d4cf6a7506d49": ["Zablokowane: ", ["count"]],
   "daeb6cea59afc1ab": "Ustawienia Huba",
   "2ef3ae8943716798": "Nie przeszkadzać",
   "0df4ae25034be93a": "Eskaluj nierozwiązane P1",
   "48ac658eee08010e": "Ustawienia projektu",
   "3e56296f4134ac75": "Wyłącz Project Hub",
-  "37f3ed08493bb8a2": "Ustawienia Huba",
   "a995caf426e53b16": "Częstotliwość alertów",
   "43a6c71a9278bfeb": "Nie przeszkadzać",
   "9e4a9b1b6907630f": "Godziny ciszy",
@@ -16572,5 +16533,38 @@
   "a9c7da88b939a58c": "Nie ma jeszcze wiadomości dla Ciebie",
   "487aa75e894481bc": "Aktualizacje w tle są zwinięte powyżej. Przełącz na Cała aktywność, aby zobaczyć pełny strumień.",
   "84883db3b764ad28": "Przełącz na Cała aktywność",
-  "f362a496559dac08": "Wyślij wiadomość do Koordynatora lub przełącz na Cała aktywność, aby zobaczyć aktualizacje w tle."
+  "f362a496559dac08": "Wyślij wiadomość do Koordynatora lub przełącz na Cała aktywność, aby zobaczyć aktualizacje w tle.",
+  "5d3146962b8aae3a": "Nie udało się oznaczyć wiadomości jako przeczytanych",
+  "6fe02f72ebeedc56": "Konfiguruj",
+  "403e285c3f647471": "Oznacz wszystkie jako przeczytane",
+  "85409ca587990be9": "Otwórz tablicę",
+  "773fb6a8bc0837e9": "Alerty wznowiono dla tej sesji.",
+  "d0999ec5a1f8e596": "Niepilne alerty koordynatora są odkładane.",
+  "6b9a9361bbf3da0a": "Skrzynka",
+  "a58c017143a743c7": [
+    "Obecnie działa na modelu zapasowym ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "zamiast ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " oczekująca decyzja · odpowiedz w Skrzynce"],
+        "other": [["count"], " oczekujące decyzje · odpowiedz w Skrzynce"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Skrzynka"
 }

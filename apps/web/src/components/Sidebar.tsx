@@ -12,7 +12,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -90,6 +90,7 @@ import {
 } from "lucide-react";
 import {
   memo,
+  useContext,
   useEffect,
   useLayoutEffect,
   useReducer,
@@ -333,6 +334,8 @@ import {
   projectHubSummariesAcrossAtom,
   projectHubSummariesLoadedAcrossAtom,
   projectHubSummaryKey,
+  requestProjectHubTabFocus,
+  type ProjectHubTab,
 } from "./projectHub/projectHubUtils";
 import { SidebarHubSection, SidebarHubSetupCard } from "./sidebar/SidebarHubSection";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
@@ -1417,25 +1420,36 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           projectHubSummaryKey(projectRef.environmentId, projectRef.projectId),
         )?.enabled === true,
     });
-  const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
-    const target = resolveProjectHubTarget(group);
-    if (target === null) return;
-    if (isMobile) setOpenMobile(false);
-    void router.navigate({
-      to: "/project-hub/$environmentId/$projectId",
-      params: {
-        environmentId: target.environmentId,
-        projectId: target.projectId,
-      },
-    });
-  });
-  const openProjectHubRef = useStableCallback((projectRef: ScopedProjectRef) => {
-    if (isMobile) setOpenMobile(false);
-    void router.navigate({
-      to: "/project-hub/$environmentId/$projectId",
-      params: { environmentId: projectRef.environmentId, projectId: projectRef.projectId },
-    });
-  });
+  const registry = useContext(RegistryContext);
+  const openProjectHubRef = useStableCallback(
+    (projectRef: ScopedProjectRef, options?: { readonly tab?: ProjectHubTab | undefined }) => {
+      if (isMobile) setOpenMobile(false);
+      const tab = options?.tab;
+      if (tab !== undefined) {
+        requestProjectHubTabFocus(registry, {
+          environmentId: projectRef.environmentId,
+          projectId: projectRef.projectId,
+          tab,
+        });
+      }
+      void router.navigate({
+        to: "/project-hub/$environmentId/$projectId",
+        params: { environmentId: projectRef.environmentId, projectId: projectRef.projectId },
+        ...(tab !== undefined ? { search: { tab } } : {}),
+      });
+    },
+  );
+  const openProjectHub = useStableCallback(
+    (group: SidebarProjectSnapshot, options?: { readonly tab?: ProjectHubTab | undefined }) => {
+      const target = resolveProjectHubTarget(group);
+      if (target === null) return;
+      const summary = projectHubSummaries.get(
+        projectHubSummaryKey(target.environmentId, target.projectId),
+      );
+      const tab = options?.tab ?? ((summary?.unreadOutboxCount ?? 0) > 0 ? "inbox" : undefined);
+      openProjectHubRef(target, tab !== undefined ? { tab } : undefined);
+    },
+  );
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({

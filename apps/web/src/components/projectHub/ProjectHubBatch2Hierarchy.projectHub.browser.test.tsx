@@ -66,6 +66,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
       title: "Worker Alpha",
       session: { status: "running" },
       latestTurn: null,
+      pendingBackgroundTasks: [],
       deletedAt: null,
       archivedAt: null,
       settledAt: null,
@@ -113,6 +114,7 @@ vi.mock(import("./ProjectHubEmbeddedThread"), () => ({
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 import { ProjectHubSplitWorkspace } from "./ProjectHubPage";
 
 function makeBatch2Snapshot(): ProjectHubSnapshot {
@@ -313,7 +315,7 @@ function makeBatch2Snapshot(): ProjectHubSnapshot {
   };
 }
 
-it("promotes Outbox above Project Goal, omits duplicate Coordinator buttons, and navigates from the status strip", async () => {
+it("focuses Inbox on Outbox alerts, omits duplicate Coordinator buttons, and edits Project Goal at the top of Hub Settings", async () => {
   const onNavigateTab = vi.fn();
   const snapshot = makeBatch2Snapshot();
 
@@ -327,37 +329,27 @@ it("promotes Outbox above Project Goal, omits duplicate Coordinator buttons, and
     />,
   );
 
-  // Outbox appears before Project Goal in DOM order.
-  const outboxSection = screen.container.querySelector('[data-overview-section="outbox"]');
-  const goalSection = screen.container.querySelector('[data-overview-section="project-goal"]');
-  expect(outboxSection).not.toBeNull();
-  expect(goalSection).not.toBeNull();
-  expect(
-    outboxSection!.compareDocumentPosition(goalSection!) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
-
-  // Duplicate Coordinator actions are removed from Overview.
+  // Inbox shows Outbox directly without inline Project Goal clutter or duplicate Coordinator actions.
+  expect(screen.container.querySelector('[data-overview-section="outbox"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-overview-section="project-goal"]')).toBeNull();
   expect(screen.getByRole("button", { name: /Wake Coordinator/i }).elements()).toHaveLength(0);
   expect(screen.container.textContent).not.toContain("Open Coordinator Thread");
 
-  // Save Goal stays hidden while clean, and appears when edited.
-  expect(screen.getByRole("button", { name: "Save Goal" }).elements()).toHaveLength(0);
-  const goalInput = screen.getByLabelText("Project goal");
+  // Project Goal sits cleanly at the top of Hub Settings Sheet; Save Goal stays hidden while clean.
+  await using _sheetScreen = await render(
+    <ProjectHubSettingsSheet
+      open
+      onOpenChange={() => {}}
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      onNavigateTab={onNavigateTab}
+    />,
+  );
+  expect(page.getByRole("button", { name: "Save Goal" }).elements()).toHaveLength(0);
+  const goalInput = page.getByLabelText("Project goal");
   await userEvent.type(goalInput, " updated");
-  await expect.element(screen.getByRole("button", { name: "Save Goal" })).toBeVisible();
-
-  // Clicking exception & quiet counts navigates to the corresponding tab/filter.
-  await userEvent.click(screen.getByRole("button", { name: /1 blocked/ }));
-  expect(onNavigateTab).toHaveBeenLastCalledWith("board", { boardStatus: "blocked" });
-
-  await userEvent.click(screen.getByRole("button", { name: /1 memory/ }));
-  expect(onNavigateTab).toHaveBeenLastCalledWith("memory");
-
-  await userEvent.click(screen.getByRole("button", { name: /1 artifacts/ }));
-  expect(onNavigateTab).toHaveBeenLastCalledWith("artifacts");
-
-  await userEvent.click(screen.getByRole("button", { name: /2 pending inbox/ }));
-  expect(onNavigateTab).toHaveBeenLastCalledWith("automation");
+  await expect.element(page.getByRole("button", { name: "Save Goal" })).toBeVisible();
 });
 
 it("keeps Board task rows calm (P0/P1 only, dependencies in Detail) and applies requestedStatusFilter", async () => {
@@ -418,7 +410,7 @@ it("renders neutral Hub tab counts as muted numerals and keeps Coordinator butto
         projectName="T3 Code"
         workspaceRoot="/tmp/t3code"
         snapshot={snapshot}
-        requestedTab="overview"
+        requestedTab="inbox"
         navigationKey="batch2-tabs"
         focusRequest={null}
         environmentOptions={[]}
@@ -428,11 +420,14 @@ it("renders neutral Hub tab counts as muted numerals and keeps Coordinator butto
   );
 
   const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
+  const inboxTab = tabGroup.getByRole("button", { name: /Inbox/ }).element();
   const threadsTab = tabGroup.getByRole("button", { name: /Threads/ }).element();
   const boardTab = tabGroup.getByRole("button", { name: /Board/ }).element();
   const memoryTab = tabGroup.getByRole("button", { name: /Memory/ }).element();
   const automationTab = tabGroup.getByRole("button", { name: /Automation/ }).element();
-  const overviewTab = tabGroup.getByRole("button", { name: /Overview/ }).element();
+
+  // Inbox sits in slot #1 (first tab button).
+  expect(tabGroup.element().querySelectorAll("button")[0]).toBe(inboxTab);
 
   // Neutral counts (active workers, ready tasks, pending inbox) use muted text, not Badge pills.
   expect(threadsTab.querySelector('[data-slot="badge"]')).toBeNull();
@@ -442,9 +437,9 @@ it("renders neutral Hub tab counts as muted numerals and keeps Coordinator butto
   expect(automationTab.querySelector('[data-slot="badge"]')).toBeNull();
   expect(automationTab.textContent).toContain("2");
 
-  // Attention states (stale rules on Memory, unread Outbox on Overview) keep colored Badge pills.
+  // Attention states (stale rules on Memory, unread Outbox on Inbox) keep colored Badge pills.
   expect(memoryTab.querySelector('[data-slot="badge"]')).not.toBeNull();
-  expect(overviewTab.querySelector('[data-slot="badge"]')).not.toBeNull();
+  expect(inboxTab.querySelector('[data-slot="badge"]')).not.toBeNull();
 
   // Narrow viewport keeps Wake Coordinator & Open Coordinator Thread reachable in Coordinator pane.
   await page.viewport(390, 844);
@@ -477,7 +472,7 @@ it("preserves cross-project inbox event metadata inside Automation's Event Inbox
   await expect.element(screen.getByText("from Alpha Platform", { exact: true })).toBeVisible();
 });
 
-it("clears one-shot Board status filter after switching tabs or focusing via command palette", async () => {
+it("opens pinned Hub Settings sheet from any tab and switches tabs cleanly via command palette focusRequest", async () => {
   resetProjectHubCatchUpStoreForTests();
   const snapshot = makeBatch2Snapshot();
   await page.viewport(1280, 800);
@@ -486,7 +481,7 @@ it("clears one-shot Board status filter after switching tabs or focusing via com
     focusRequest: {
       readonly environmentId: EnvironmentId;
       readonly projectId: ProjectId;
-      readonly tab: "overview" | "board" | "memory";
+      readonly tab: "inbox" | "board" | "memory";
       readonly seq: number;
     } | null,
   ) => (
@@ -497,8 +492,8 @@ it("clears one-shot Board status filter after switching tabs or focusing via com
         projectName="T3 Code"
         workspaceRoot="/tmp/t3code"
         snapshot={snapshot}
-        requestedTab="overview"
-        navigationKey="batch2-one-shot-board-filter"
+        requestedTab="board"
+        navigationKey="batch2-settings-gear"
         focusRequest={focusRequest}
         environmentOptions={[]}
         onSelectEnvironment={() => {}}
@@ -508,33 +503,12 @@ it("clears one-shot Board status filter after switching tabs or focusing via com
 
   await using screen = await render(renderWorkspace(null));
 
-  // Navigate from Overview to Board with a one-shot "blocked" filter.
-  await userEvent.click(screen.getByRole("button", { name: /1 blocked/ }));
-  await expect
-    .element(screen.getByRole("button", { name: /High priority blocked task/ }))
-    .toBeVisible();
-  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).not.toBeNull();
-  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).toBeNull();
-
-  // Switch away to Memory and come back to Board: one-shot filter must not stick.
-  const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
-  await userEvent.click(tabGroup.getByRole("button", { name: /Memory/ }));
-  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).toBeNull();
-
-  await userEvent.click(tabGroup.getByRole("button", { name: /Board/ }));
-  await expect
-    .element(screen.getByRole("button", { name: /Normal priority ready task/ }))
-    .toBeVisible();
-  expect(screen.container.querySelector('[data-board-task-id="task-p1"]')).not.toBeNull();
-  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).not.toBeNull();
-
-  // Re-apply from Overview, then switch away and return via command palette focusRequest.
-  await userEvent.click(tabGroup.getByRole("button", { name: /Overview/ }));
-  await userEvent.click(screen.getByRole("button", { name: /1 blocked/ }));
-  await expect
-    .element(screen.getByRole("button", { name: /High priority blocked task/ }))
-    .toBeVisible();
-  expect(screen.container.querySelector('[data-board-task-id="task-p50"]')).toBeNull();
+  // On Board tab, pinned Hub settings gear opens Hub Settings sheet with Project Goal at the top.
+  await userEvent.click(screen.getByRole("button", { name: "Hub settings" }));
+  await expect.element(page.getByText("Hub Settings")).toBeVisible();
+  await expect.element(page.getByLabelText("Project goal")).toBeVisible();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(page.getByText("Hub Settings")).not.toBeInTheDocument();
 
   await screen.rerender(
     renderWorkspace({

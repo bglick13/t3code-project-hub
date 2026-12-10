@@ -14650,19 +14650,6 @@
   "d5b2b4436d9f0f28": "Modèle du coordinateur",
   "e10760e1963552d1": "Modèle principal pour les sessions et rotations du coordinateur. Laissez vide pour hériter du modèle par défaut du projet.",
   "2c2b437431e4cd1d": "Aucun fournisseur disponible",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -14694,7 +14681,6 @@
   "36c41d0d11bf948e": "Fuseau horaire (optionnel)",
   "41dfb2b206ae1806": "Les heures de début et de fin doivent être différentes.",
   "5790f6be26474bf2": "Saisissez un fuseau horaire IANA valide (par ex. America/New_York ou UTC).",
-  "fa98c79005d67207": "Boîte d’envoi",
   "e31af8cf3fec2376": "Aucun message dans la boîte d’envoi pour l’instant.",
   "41dcc83157ad275b": "Arrête les réveils du Coordinator et les minuteurs planifiés pour ce projet. Toutes les données Memory, Board, Artifacts et les réglages restent intacts afin que vous puissiez le réactiver à tout moment.",
   "bad1a3ceba8f76d1": "Fil du worker",
@@ -14709,7 +14695,6 @@
   "2e43360fd0ef13e1": "Créer le fil coordinateur",
   "47c8eb0cdb708ecc": "Le Hub du projet n’est pas disponible sur cet environnement",
   "10b398d0e0cfd5e9": "Ce serveur ne signale pas la prise en charge du Hub du projet. Mettez-le à jour vers une version avec le Hub du projet activé pour utiliser cet espace de travail.",
-  "3ac42a97a191eade": "Aperçu",
   "081f0674287a720d": "Tableau",
   "d2ba7eb85d867371": "Mémoire",
   "effc7ac3cd09fe7d": "Artefacts",
@@ -14913,7 +14898,6 @@
   "339949d9edb7107b": "Automatisations planifiées",
   "53725c37920083e5": "Nouvelle",
   "285e645e9534a304": "Planifiez des vérifications récurrentes, des résumés quotidiens ou des suivis ponctuels pour ce projet.",
-  "e4f9da8032780cbe": [["mode"], " · Max ", ["rounds"], " tours de revue"],
   "792a5a0c72dd716a": "Choisissez une date et une heure à venir.",
   "e7b842e0ffdf590b": [
     [
@@ -15235,13 +15219,8 @@
   "f86b325acc1b8d29": "Pour moi",
   "e674e3729006eead": "Masquer",
   "1faab9dedcc174db": "Afficher",
-  "320ccb49498edcc0": ["Toutes les ", ["count"], " conversations"],
-  "77b7474f58da2abe": ["Tout (", ["count"], ") →"],
   "26ea1bc60a71e117": "En attente de vous",
-  "2a020abb4be87add": ["Workers : ", ["count"]],
   "5d2c42a3e865399f": "Tout est à jour · 0 non lu",
-  "fe938b7321682c8c": "Conversations actives",
-  "8de35d907698b144": "Aucune conversation de worker active",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " en cours · ",
@@ -15274,16 +15253,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " décision en attente · répondez dans Vue d’ensemble"],
-        "other": [["count"], " décisions en attente · répondez dans Vue d’ensemble"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Inverser les panneaux",
   "ea7800c92f6c5bd3": "Conversations",
   "038370608bf2d668": "Coordinator à gauche",
@@ -15444,17 +15413,11 @@
   "c0beddfa1f2c9a0b": "Canal",
   "f84c7cb1caf887ef": "Filtrer les étiquettes",
   "4f113bb0bc732b3d": "Effacer",
-  "5a42afbd6757501c": "Workers",
-  "cc5bfc6456de8659": ["Prêtes : ", ["count"]],
-  "ba5924d6fa1fde94": "En cours",
-  "ab9844c7a84c2c12": ["En cours : ", ["count"]],
-  "bd4d4cf6a7506d49": ["Bloquées : ", ["count"]],
   "daeb6cea59afc1ab": "Réglages du Hub",
   "2ef3ae8943716798": "Ne pas déranger",
   "0df4ae25034be93a": "Escalader les P1 non résolus",
   "48ac658eee08010e": "Réglages du projet",
   "3e56296f4134ac75": "Désactiver Project Hub",
-  "37f3ed08493bb8a2": "Réglages du Hub",
   "a995caf426e53b16": "Cadence des alertes",
   "43a6c71a9278bfeb": "Ne pas déranger",
   "9e4a9b1b6907630f": "Heures silencieuses",
@@ -15464,5 +15427,38 @@
   "a9c7da88b939a58c": "Aucun message pour vous pour le moment",
   "487aa75e894481bc": "Les mises à jour en arrière-plan sont repliées ci-dessus. Passez à Toute l'activité pour voir le fil complet.",
   "84883db3b764ad28": "Passer à Toute l'activité",
-  "f362a496559dac08": "Envoyez un message pour parler au Coordinateur ou passez à Toute l'activité pour voir les mises à jour en arrière-plan."
+  "f362a496559dac08": "Envoyez un message pour parler au Coordinateur ou passez à Toute l'activité pour voir les mises à jour en arrière-plan.",
+  "5d3146962b8aae3a": "Impossible de marquer les messages comme lus",
+  "6fe02f72ebeedc56": "Configurer",
+  "403e285c3f647471": "Tout marquer comme lu",
+  "85409ca587990be9": "Ouvrir le tableau",
+  "773fb6a8bc0837e9": "Alertes reprises pour cette session.",
+  "d0999ec5a1f8e596": "Les alertes non urgentes du coordinateur sont différées.",
+  "6b9a9361bbf3da0a": "Boîte de réception",
+  "a58c017143a743c7": [
+    "Fonctionne actuellement sur le modèle de secours ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "au lieu de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " décision en attente · répondre dans la Boîte de réception"],
+        "other": [["count"], " décisions en attente · répondre dans la Boîte de réception"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Boîte de réception"
 }

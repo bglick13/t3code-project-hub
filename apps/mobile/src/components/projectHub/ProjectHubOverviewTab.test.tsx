@@ -9,7 +9,6 @@ import {
   type ProjectHubSnapshot,
   type ProjectHubTimer,
 } from "@t3tools/contracts";
-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { vi } from "vite-plus/test";
@@ -291,6 +290,10 @@ vi.mock("../../state/server", async () => {
         __mockKind: "markRead",
         permissionAtom: () => allow,
       },
+      projectHubOutboxMarkAllRead: {
+        __mockKind: "markAllRead",
+        permissionAtom: () => allow,
+      },
       projectHubOutboxDismiss: {
         __mockKind: "dismiss",
         permissionAtom: () => allow,
@@ -312,6 +315,7 @@ vi.mock("../../state/use-atom-command", () => ({
 }));
 
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 
 function makeSnapshot(outboxBody: string): ProjectHubSnapshot {
   const now = "2026-12-01T03:00:00.000Z";
@@ -455,9 +459,23 @@ it("expands long mobile Outbox briefs inline and opens the full scrollable Sheet
   }
 });
 
-it("omits duplicate identity card, raw workspaceRoot, standalone Wake button, and inline Turn off card from main Overview while keeping Project settings and Turn off Hub inside Hub settings sheet", async () => {
+it("omits duplicate identity card, raw workspaceRoot, standalone Wake button, and inline Turn off card from Inbox while keeping Project settings and Turn off Hub inside Hub settings sheet", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const onOpenProjectSettings = vi.fn();
+  const project = {
+    id: PROJECT_ID,
+    environmentId: ENV_ID,
+    title: "Pangram Verify",
+    workspaceRoot: "/home/ben/pangram-internal",
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    projectIcon: { kind: "emoji" as const, emoji: "🚀" },
+    faviconPath: null,
+    scripts: [],
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+  const snapshot = makeSnapshot("Short brief");
   const container = document.createElement("div");
   const root = createRoot(container);
 
@@ -467,20 +485,8 @@ it("omits duplicate identity card, raw workspaceRoot, standalone Wake button, an
         <ProjectHubOverviewTab
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
-          project={{
-            id: PROJECT_ID,
-            environmentId: ENV_ID,
-            title: "Pangram Verify",
-            workspaceRoot: "/home/ben/pangram-internal",
-            repositoryIdentity: null,
-            defaultModelSelection: null,
-            projectIcon: { kind: "emoji", emoji: "🚀" },
-            faviconPath: null,
-            scripts: [],
-            createdAt: "2026-01-01T00:00:00.000Z",
-            updatedAt: "2026-01-01T00:00:00.000Z",
-          }}
-          snapshot={makeSnapshot("Short brief")}
+          project={project}
+          snapshot={snapshot}
           activeWorkerCount={1}
           onOpenProjectSettings={onOpenProjectSettings}
           onOpenThread={() => {}}
@@ -489,24 +495,33 @@ it("omits duplicate identity card, raw workspaceRoot, standalone Wake button, an
       );
     });
 
-    // Main Overview no longer duplicates AppBar identity/Wake/Settings or places Turn off Hub inline.
+    // Main Inbox no longer duplicates AppBar identity/Wake/Settings or places config/Turn off Hub inline.
     expect(container.querySelector('[data-testid="mobile-project-favicon"]')).toBeNull();
     expect(container.textContent).not.toContain("/home/ben/pangram-internal");
     expect(container.textContent).not.toContain("Wake Coordinator");
     expect(container.textContent).not.toContain("Turn off Project Hub");
+    expect(container.textContent).not.toContain("Project Goal");
 
-    // Opening the Hub settings sheet exposes both Project settings and Turn off Project Hub.
-    const hubSettingsRow = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Hub settings"]',
-    );
-    expect(hubSettingsRow).not.toBeNull();
-    act(() => {
-      hubSettingsRow!.click();
+    // Opening the Hub settings sheet exposes Project Goal, Project settings, and Turn off Project Hub.
+    await act(async () => {
+      root.render(
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          project={project}
+          snapshot={snapshot}
+          onOpenProjectSettings={onOpenProjectSettings}
+          onOpenThread={() => {}}
+        />,
+      );
     });
     const sheet = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Hub settings"]',
     );
     expect(sheet).not.toBeNull();
+    expect(sheet!.textContent).toContain("Project Goal");
     expect(sheet!.textContent).toContain("Turn off Project Hub");
 
     const settingsBtn = sheet!.querySelector<HTMLButtonElement>(
@@ -831,7 +846,7 @@ it("reconciles older paged Outbox alerts on remote cross-device reads and retain
   }
 });
 
-it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overview", async () => {
+it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Hub settings", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   updateConfigSpy.mockReset();
   const base = makeSnapshot("Mobile review policy test");
@@ -848,23 +863,17 @@ it("updates Review policy maxRounds and escalateUnresolvedP1 from Mobile Overvie
   try {
     await act(async () => {
       root.render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={snapshot}
-          activeWorkerCount={0}
           onOpenThread={() => {}}
-          onOpenArtifact={() => {}}
         />,
       );
     });
 
-    // Review policy sits inside the Hub settings sheet, summarized on the collapsed entry row.
-    expect(container.textContent).not.toContain("Review policy");
-    expect(container.textContent).toContain("Balanced · Max 2 review rounds");
-    act(() => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Hub settings"]')!.click();
-    });
     const sheet = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Hub settings"]',
     );
@@ -947,13 +956,13 @@ async function withOverview(
   try {
     await act(async () => {
       root.render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={snapshot}
-          activeWorkerCount={0}
           onOpenThread={() => {}}
-          onOpenArtifact={() => {}}
         />,
       );
     });
@@ -982,40 +991,52 @@ const typeInto = (scope: ParentNode, label: string, value: string) => {
   });
 };
 
-it("keeps Hub settings inside a native Sheet by default while summarizing active suppression on the entry row", async () => {
+it("surfaces active DND suppression banner on Inbox with quick Configure action into Hub settings sheet", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const base = makeSnapshot("Hub settings test");
-  await withOverview(
-    {
-      ...base,
-      config: {
-        ...base.config!,
-        attentionPolicy: { ...base.config!.attentionPolicy, dndEnabled: true },
-      },
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      attentionPolicy: { ...base.config!.attentionPolicy, dndEnabled: true },
     },
-    async (container) => {
-      const toggle = byLabel(container, "Hub settings")!;
-      expect(container.textContent).not.toContain("Politeness & DND");
-      expect(container.textContent).not.toContain("Review policy");
-      expect(container.textContent).not.toContain("Turn off Project Hub");
-      expect(toggle.textContent).toContain(
-        `Balanced · Max ${DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds} review rounds`,
+  };
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
       );
-      expect(toggle.textContent).toContain("DND active");
+    });
+    expect(container.textContent).not.toContain("Politeness & DND");
+    expect(container.textContent).not.toContain("Review policy");
+    expect(container.textContent).not.toContain("Turn off Project Hub");
+    expect(container.textContent).toContain("DND active");
 
-      await press(toggle);
-      const sheet = container.querySelector<HTMLElement>(
-        '[role="dialog"][aria-label="Hub settings"]',
-      );
-      expect(sheet).not.toBeNull();
-      expect(sheet!.textContent).toContain("Politeness & DND");
-      expect(sheet!.textContent).toContain("Review policy");
-      expect(sheet!.textContent).toContain("Turn off Project Hub");
+    await press(byText(container, "Configure"));
+    const sheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Hub settings"]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet!.textContent).toContain("Project Goal");
+    expect(sheet!.textContent).toContain("Politeness & DND");
+    expect(sheet!.textContent).toContain("Review policy");
+    expect(sheet!.textContent).toContain("Turn off Project Hub");
 
-      await press(byText(sheet!, "Close sheet"));
-      expect(container.querySelector('[role="dialog"]')).toBeNull();
-      expect(container.textContent).not.toContain("Politeness & DND");
-    },
-  );
+    await press(byText(sheet!, "Close sheet"));
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.textContent).not.toContain("Politeness & DND");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
 });
 
 it("lists scheduled automations with pause, resume and cancel controls on Mobile", async () => {
@@ -1144,12 +1165,14 @@ it("creates automations from the Mobile schedule sheet: weekdays at a picked tim
         },
       },
     });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="New automation"]')).toBeNull();
 
     // A failed save keeps the sheet open with what was typed.
     timerSpies.createTimer.mockResolvedValue({ _tag: "Failure", cause: new Error("offline") });
     await press(byLabel(container, "New automation"));
-    const intervalSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    const intervalSheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="New automation"]',
+    )!;
     typeInto(intervalSheet, "Automation title", "CI sweep");
     await press(byText(intervalSheet, "Interval"));
     typeInto(intervalSheet, "Interval count", "0");
@@ -1170,7 +1193,7 @@ it("creates automations from the Mobile schedule sheet: weekdays at a picked tim
       },
     });
     expect(alertSpy).toHaveBeenCalledWith("Failed to schedule automation", "Error");
-    expect(container.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="New automation"]')).not.toBeNull();
   });
 });
 
@@ -1190,21 +1213,27 @@ it("edits an automation in place and schedules a one-time run from the Mobile sh
     // Saving untouched sends nothing.
     await press(byText(sheet, "Save automation"));
     expect(timerSpies.updateTimer).not.toHaveBeenCalled();
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Edit automation"]')).toBeNull();
 
     // A rename sends the title alone, so the schedule, prompt and event key stay as the server has them.
     await press(byLabel(container, "Edit automation CI Watchdog"));
-    typeInto(container.querySelector('[role="dialog"]')!, "Automation title", "CI Watchdog v2 ");
+    typeInto(
+      container.querySelector('[role="dialog"][aria-label="Edit automation"]')!,
+      "Automation title",
+      "CI Watchdog v2 ",
+    );
     await press(byText(container, "Save automation"));
     expect(timerSpies.updateTimer).toHaveBeenLastCalledWith({
       environmentId: ENV_ID,
       input: { projectId: PROJECT_ID, timerId: "timer-ci", title: "CI Watchdog v2" },
     });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Edit automation"]')).toBeNull();
 
     // A schedule edit sends the schedule alone.
     await press(byLabel(container, "Edit automation CI Watchdog"));
-    const scheduleSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    const scheduleSheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="Edit automation"]',
+    )!;
     typeInto(scheduleSheet, "Interval count", "3");
     await press(byText(scheduleSheet, "Days"));
     await press(byText(scheduleSheet, "Save automation"));
@@ -1216,10 +1245,12 @@ it("edits an automation in place and schedules a one-time run from the Mobile sh
         schedule: { type: "interval", everyMs: 3 * 86_400_000 },
       },
     });
-    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector('[role="dialog"][aria-label="Edit automation"]')).toBeNull();
 
     await press(byLabel(container, "New automation"));
-    const onceSheet = container.querySelector<HTMLElement>('[role="dialog"]')!;
+    const onceSheet = container.querySelector<HTMLElement>(
+      '[role="dialog"][aria-label="New automation"]',
+    )!;
     typeInto(onceSheet, "Automation title", "Release check");
     await press(byText(onceSheet, "Once"));
     await press(
@@ -1253,13 +1284,13 @@ it("locks Mobile automation controls without timer permission", async () => {
   try {
     await act(async () => {
       root.render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={{ ...base, timers: [makeTimer({})] }}
-          activeWorkerCount={0}
           onOpenThread={() => {}}
-          onOpenArtifact={() => {}}
         />,
       );
     });
@@ -1368,66 +1399,8 @@ it("follows Android's 24-hour clock setting in the Mobile schedule labels and ti
   });
 });
 
-function makeWorkerThread(
-  overrides: Partial<EnvironmentThreadShell> & { readonly id: ThreadId; readonly title: string },
-): EnvironmentThreadShell {
-  return {
-    environmentId: ENV_ID,
-    projectId: PROJECT_ID,
-    modelSelection: { provider: "codex", model: "gpt-5.3-codex" },
-    runtimeMode: "full-access",
-    interactionMode: "default",
-    runtime: null,
-    latestRun: null,
-    remoteWorking: false,
-    pendingSubagentRequest: null,
-    error: null,
-    createdAt: "2026-12-01T02:00:00.000Z",
-    updatedAt: "2026-12-01T03:00:00.000Z",
-    archivedAt: null,
-    deletedAt: null,
-    settledAt: null,
-    settledOverride: null,
-    snoozedUntil: null,
-    latestTurn: null,
-    branch: null,
-    worktreePath: null,
-    pullRequests: [],
-    hasPendingApprovals: false,
-    hasPendingUserInput: false,
-    hasActionableProposedPlan: false,
-    pendingGuestMessageCount: 0,
-    pendingBackgroundTasks: [],
-    pendingToolCallCount: 0,
-    ...overrides,
-  } as unknown as EnvironmentThreadShell;
-}
-
-it("places Outbox and Active threads directly under metrics before Project Goal, hides Jump to Coordinator, and supports tapping Workers and active workers", async () => {
+it("focuses the mobile Inbox tab on Outbox alerts with flat hairline rows and collapses cleanly when all caught up", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const onOpenThreads = vi.fn();
-  const onOpenBoardStatus = vi.fn();
-  const onOpenThread = vi.fn();
-  const waitingWorker = makeWorkerThread({
-    id: ThreadId.make("worker-waiting"),
-    title: "Approve release notes",
-    hasPendingApprovals: true,
-    updatedAt: "2026-12-01T03:05:00.000Z",
-  });
-  const workingWorker = makeWorkerThread({
-    id: ThreadId.make("worker-running"),
-    title: "Run iOS simulator suite",
-    remoteWorking: true,
-    branch: "feat/duo",
-    updatedAt: "2026-12-01T03:10:00.000Z",
-  });
-  const settledWorker = makeWorkerThread({
-    id: ThreadId.make("worker-settled"),
-    title: "Old settled thread",
-    settledAt: "2026-12-01T01:00:00.000Z",
-    hasPendingApprovals: true,
-  });
-
   const base = makeSnapshot("Choose the rollout plan");
   const snapshot: ProjectHubSnapshot = {
     ...base,
@@ -1443,79 +1416,32 @@ it("places Outbox and Active threads directly under metrics before Project Goal,
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={snapshot}
-          workerThreads={[workingWorker, settledWorker, waitingWorker]}
-          activeWorkerCount={2}
-          paneWidth={669}
-          onOpenThreads={onOpenThreads}
-          onOpenBoardStatus={onOpenBoardStatus}
-          onOpenThread={onOpenThread}
+          onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
       );
     });
 
     const text = container.textContent ?? "";
+    expect(text).toContain("Inbox");
+    expect(text).toContain("Choose the rollout plan");
     expect(text).not.toContain("Jump to Coordinator");
-    expect(text.indexOf("Outbox")).toBeGreaterThan(-1);
-    expect(text.indexOf("Project Goal")).toBeGreaterThan(-1);
-    expect(text.indexOf("Outbox")).toBeLessThan(text.indexOf("Project Goal"));
-    expect(text.indexOf("Active threads")).toBeLessThan(text.indexOf("Project Goal"));
+    expect(text).not.toContain("Project Goal");
+    expect(text).not.toContain("Active threads");
 
-    // Settled worker is excluded; waiting worker appears before working worker.
-    expect(text).toContain("Approve release notes");
-    expect(text).toContain("Run iOS simulator suite");
-    expect(text).not.toContain("Old settled thread");
-    expect(text.indexOf("Approve release notes")).toBeLessThan(
-      text.indexOf("Run iOS simulator suite"),
-    );
-
-    // Wide pane (>= 560pt) places Outbox and Active threads in a side-by-side row.
-    const widePairRow = [...container.querySelectorAll('[data-rn="view"]')].find(
-      (el) => el.getAttribute("data-class") === "flex-row items-start gap-3",
-    );
-    expect(widePairRow).toBeDefined();
-
-    // Tapping Workers metric and "All 2 →" both open the Threads tab; Ready/In flight/Blocked open filtered Board views.
-    await press(byLabel(container, "Workers: 2"));
-    await press(byLabel(container, "All 2 threads"));
-    expect(onOpenThreads).toHaveBeenCalledTimes(2);
-    await press(byLabel(container, "Ready: 0"));
-    await press(byLabel(container, "In flight: 0"));
-    await press(byLabel(container, "Blocked: 0"));
-    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(1, "ready");
-    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(2, "claimed");
-    expect(onOpenBoardStatus).toHaveBeenNthCalledWith(3, "blocked");
-
-    // Tapping an active worker opens it in place.
-    await press(byLabel(container, "Approve release notes"));
-    expect(onOpenThread).toHaveBeenCalledWith(waitingWorker.id);
-
-    // When all Outbox items are answered/read, Outbox collapses in place to "All caught up · 0 unread".
+    // When all Outbox items are answered/read, Inbox collapses cleanly to "All caught up · 0 unread".
     await act(async () => {
       root.render(
         <ProjectHubOverviewTab
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={{ ...snapshot, outbox: [] }}
-          workerThreads={[]}
-          activeWorkerCount={0}
-          paneWidth={466}
-          largeText
-          onOpenThreads={onOpenThreads}
-          onOpenThread={onOpenThread}
+          onOpenThread={() => {}}
           onOpenArtifact={() => {}}
         />,
       );
     });
     expect(container.textContent).toContain("All caught up · 0 unread");
-    expect(container.textContent).toContain("No active worker threads");
-    // Large Dynamic Type wraps the grouped 4-up summary bar into a 2x2 grid.
-    const largeMetricRow = [...container.querySelectorAll('[data-rn="view"]')].find(
-      (el) =>
-        el.getAttribute("data-class") ===
-        "flex-row flex-wrap overflow-hidden rounded-2xl border border-border-subtle bg-card",
-    );
-    expect(largeMetricRow).toBeDefined();
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

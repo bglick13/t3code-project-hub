@@ -14589,19 +14589,6 @@
   "d5b2b4436d9f0f28": "Modelo do coordenador",
   "e10760e1963552d1": "Modelo principal para sessões e rotações do coordenador. Deixe vazio para herdar o padrão do projeto.",
   "2c2b437431e4cd1d": "Nenhum provedor disponível",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -14633,7 +14620,6 @@
   "36c41d0d11bf948e": "Fuso horário (opcional)",
   "41dfb2b206ae1806": "As horas de início e término devem ser diferentes.",
   "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC).",
-  "fa98c79005d67207": "Caixa de saída",
   "e31af8cf3fec2376": "Ainda não há mensagens na caixa de saída.",
   "41dcc83157ad275b": "Interrompe os despertares do Coordinator e os temporizadores agendados deste projeto. Todos os dados de Memory, Board, Artifacts e configurações permanecem intactos para que você possa reativá-lo a qualquer momento.",
   "bad1a3ceba8f76d1": "Thread do worker",
@@ -14648,7 +14634,6 @@
   "2e43360fd0ef13e1": "Criar thread do coordenador",
   "47c8eb0cdb708ecc": "O Hub do projeto não está disponível neste ambiente",
   "10b398d0e0cfd5e9": "Este servidor não anuncia suporte ao Hub do projeto. Atualize para uma compilação com o Hub do projeto ativado para usar este espaço de trabalho.",
-  "3ac42a97a191eade": "Visão geral",
   "081f0674287a720d": "Quadro",
   "d2ba7eb85d867371": "Memória",
   "effc7ac3cd09fe7d": "Artefatos",
@@ -14852,7 +14837,6 @@
   "339949d9edb7107b": "Automações agendadas",
   "53725c37920083e5": "Nova",
   "285e645e9534a304": "Agende verificações recorrentes, resumos diários ou acompanhamentos pontuais para este projeto.",
-  "e4f9da8032780cbe": [["mode"], " · Máx. ", ["rounds"], " rodadas de revisão"],
   "792a5a0c72dd716a": "Escolha uma data e hora no futuro.",
   "e7b842e0ffdf590b": [
     [
@@ -15174,13 +15158,8 @@
   "f86b325acc1b8d29": "Para mim",
   "e674e3729006eead": "Ocultar",
   "1faab9dedcc174db": "Mostrar",
-  "320ccb49498edcc0": ["Todas as ", ["count"], " threads"],
-  "77b7474f58da2abe": ["Todas ", ["count"], " →"],
   "26ea1bc60a71e117": "Aguardando você",
-  "2a020abb4be87add": ["Workers: ", ["count"]],
   "5d2c42a3e865399f": "Tudo em dia · 0 não lidas",
-  "fe938b7321682c8c": "Threads ativas",
-  "8de35d907698b144": "Nenhuma thread de worker ativa",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " em andamento · ",
@@ -15209,16 +15188,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decisão aguardando · responda na Visão geral"],
-        "other": [["count"], " decisões aguardando · responda na Visão geral"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Trocar painéis",
   "ea7800c92f6c5bd3": "Threads",
   "038370608bf2d668": "Coordinator à esquerda",
@@ -15379,17 +15348,11 @@
   "c0beddfa1f2c9a0b": "Canal",
   "f84c7cb1caf887ef": "Filtrar rótulos",
   "4f113bb0bc732b3d": "Limpar",
-  "5a42afbd6757501c": "Workers",
-  "cc5bfc6456de8659": ["Prontas: ", ["count"]],
-  "ba5924d6fa1fde94": "Em andamento",
-  "ab9844c7a84c2c12": ["Em andamento: ", ["count"]],
-  "bd4d4cf6a7506d49": ["Bloqueadas: ", ["count"]],
   "daeb6cea59afc1ab": "Configurações do Hub",
   "2ef3ae8943716798": "Não perturbe",
   "0df4ae25034be93a": "Escalar P1 não resolvido",
   "48ac658eee08010e": "Configurações do projeto",
   "3e56296f4134ac75": "Desativar Project Hub",
-  "37f3ed08493bb8a2": "Configurações do Hub",
   "a995caf426e53b16": "Frequência de alertas",
   "43a6c71a9278bfeb": "Não perturbe",
   "9e4a9b1b6907630f": "Horário silencioso",
@@ -15399,5 +15362,38 @@
   "a9c7da88b939a58c": "Ainda não há mensagens para você",
   "487aa75e894481bc": "As atualizações em segundo plano estão recolhidas acima. Mude para Toda a atividade para ver o feed completo.",
   "84883db3b764ad28": "Mudar para Toda a atividade",
-  "f362a496559dac08": "Envie uma mensagem para falar com o Coordenador ou mude para Toda a atividade para ver as atualizações em segundo plano."
+  "f362a496559dac08": "Envie uma mensagem para falar com o Coordenador ou mude para Toda a atividade para ver as atualizações em segundo plano.",
+  "5d3146962b8aae3a": "Não foi possível marcar as mensagens como lidas",
+  "6fe02f72ebeedc56": "Configurar",
+  "403e285c3f647471": "Marcar tudo como lido",
+  "85409ca587990be9": "Abrir quadro",
+  "773fb6a8bc0837e9": "Alertas retomados para esta sessão.",
+  "d0999ec5a1f8e596": "Alertas não urgentes do coordenador estão adiados.",
+  "6b9a9361bbf3da0a": "Caixa de entrada",
+  "a58c017143a743c7": [
+    "Atualmente rodando no modelo reserva ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "em vez de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decisão aguardando · responda na Caixa de entrada"],
+        "other": [["count"], " decisões aguardando · responda na Caixa de entrada"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Caixa de entrada"
 }

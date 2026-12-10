@@ -1709,6 +1709,94 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
   }),
 );
 
+it.effect(
+  "ProjectOutboxService.markAllRead marks delivered unread messages read, leaves silent/other-project items untouched, publishes change events, and is idempotent",
+  () =>
+    Effect.gen(function* () {
+      const env = makeTestEnv("outbox-mark-all-read");
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+        const projectId = ProjectId.make("proj-outbox-mark-all-read");
+        const otherProjectId = ProjectId.make("proj-outbox-mark-all-read-other");
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* hub.enable({ projectId: otherProjectId, createCoordinatorThread: false });
+
+        const attentionMsg = yield* outbox.publish({
+          projectId,
+          level: "attention",
+          title: "Ready for review",
+          body: "PR #101 is green.",
+        });
+        const urgentMsg = yield* outbox.publish({
+          projectId,
+          level: "urgent",
+          title: "Deploy blocked",
+          body: "Approval required.",
+        });
+        const silentMsg = yield* outbox.publish({
+          projectId,
+          level: "silent",
+          title: "Background housekeeping",
+          body: "Cleaned temp files.",
+        });
+        const otherProjectMsg = yield* outbox.publish({
+          projectId: otherProjectId,
+          level: "attention",
+          title: "Other project alert",
+          body: "Should stay unread.",
+        });
+
+        expect(attentionMsg.status).toBe("delivered");
+        expect(urgentMsg.status).toBe("delivered");
+        expect(silentMsg.status).toBe("suppressed");
+        expect(otherProjectMsg.status).toBe("delivered");
+        expect(yield* outbox.unreadCount(projectId)).toBe(2);
+        expect(yield* outbox.unreadCount(otherProjectId)).toBe(1);
+
+        const stateChanges: Array<{ kind: string; id: string }> = [];
+        const streamFiber = yield* outbox.subscribeStateChanged.pipe(
+          Stream.take(2),
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              stateChanges.push({ kind: event.kind, id: event.message.id });
+            }),
+          ),
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+
+        const firstResult = yield* hub.markAllOutboxRead(projectId);
+        expect(firstResult).toEqual({ markedCount: 2 });
+        expect(yield* outbox.unreadCount(projectId)).toBe(0);
+        expect(yield* outbox.unreadCount(otherProjectId)).toBe(1);
+
+        yield* Fiber.join(streamFiber);
+        expect(stateChanges.map((entry) => entry.id).toSorted()).toEqual(
+          [attentionMsg.id, urgentMsg.id].toSorted(),
+        );
+        expect(stateChanges.every((entry) => entry.kind === "dismissed")).toBe(true);
+
+        const pageAfter = yield* outbox.listPage(projectId, { limit: 20 });
+        expect(pageAfter.messages.find((item) => item.id === attentionMsg.id)?.status).toBe("read");
+        expect(pageAfter.messages.find((item) => item.id === urgentMsg.id)?.status).toBe("read");
+        expect(pageAfter.messages.find((item) => item.id === silentMsg.id)?.status).toBe(
+          "suppressed",
+        );
+
+        // Idempotent when 0 unread remain.
+        const secondResult = yield* hub.markAllOutboxRead(projectId);
+        expect(secondResult).toEqual({ markedCount: 0 });
+        expect(yield* outbox.unreadCount(otherProjectId)).toBe(1);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);
+
 it.effect("Outbox answers reach the Coordinator intact, with the latest choice explicit", () =>
   Effect.gen(function* () {
     const dispatched: Array<{ projectId: string; prompt: string }> = [];

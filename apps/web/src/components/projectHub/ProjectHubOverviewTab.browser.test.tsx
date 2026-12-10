@@ -26,6 +26,7 @@ const PROJECT_ID = ProjectId.make("proj-overview");
 const updateConfigSpy = vi.fn();
 const disableHubSpy = vi.fn();
 const acknowledgeVisitSpy = vi.fn();
+const markAllOutboxReadSpy = vi.fn();
 const listOutboxMock = vi.fn<
   (payload: {
     readonly environmentId: EnvironmentId;
@@ -102,6 +103,11 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "markOutboxRead",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubOutboxMarkAllRead: {
+        ...actual.serverEnvironment.projectHubOutboxMarkAllRead,
+        __mockKind: "markAllOutboxRead",
+        permissionAtom: () => allowPermission,
+      } as never,
       projectHubOutboxDismiss: {
         ...actual.serverEnvironment.projectHubOutboxDismiss,
         __mockKind: "dismissOutbox",
@@ -129,6 +135,10 @@ vi.mock(import("../../state/use-atom-command"), () => ({
       disableHubSpy(cmd, payload);
       return { _tag: "Success" as const, value: {} };
     }
+    if (cmd?.__mockKind === "markAllOutboxRead") {
+      markAllOutboxReadSpy(cmd, payload);
+      return { _tag: "Success" as const, value: { markedCount: 2 } };
+    }
     updateConfigSpy(cmd, payload);
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -152,6 +162,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
 }));
 
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 
 function makeSnapshot(
   allowCrossProjectMessages: boolean,
@@ -235,14 +246,15 @@ it("toggles allowCrossProjectMessages from Hub Settings when server supports fed
   mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();
   await using _screen = await render(
-    <ProjectHubOverviewTab
+    <ProjectHubSettingsSheet
+      open
+      onOpenChange={() => {}}
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       snapshot={makeSnapshot(true)}
     />,
   );
 
-  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
   const toggle = page.getByRole("switch", { name: "Allow cross-project messages" });
   await expect.element(toggle).toBeChecked();
 
@@ -263,21 +275,22 @@ it("hides allowCrossProjectMessages switch against pre-T-210 servers lacking cap
   for (const capability of [undefined, false] as const) {
     mockProjectHubFederationCapability = capability;
     await using _screen = await render(
-      <ProjectHubOverviewTab
+      <ProjectHubSettingsSheet
+        open
+        onOpenChange={() => {}}
         environmentId={ENV_ID}
         projectId={PROJECT_ID}
         snapshot={makeSnapshot(true)}
       />,
     );
 
-    await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
     await expect
       .element(page.getByRole("switch", { name: "Allow cross-project messages" }))
       .not.toBeInTheDocument();
   }
 });
 
-it("summarizes active timers in Overview footer and jumps to Automation when clicked", async () => {
+it("summarizes active timers in Hub Settings and jumps to Automation when clicked", async () => {
   mockProjectHubFederationCapability = true;
   const onNavigateTab = vi.fn();
   const base = makeSnapshot(true);
@@ -302,16 +315,19 @@ it("summarizes active timers in Overview footer and jumps to Automation when cli
     ],
   };
   await using _screen = await render(
-    <ProjectHubOverviewTab
+    <ProjectHubSettingsSheet
+      open
+      onOpenChange={() => {}}
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       snapshot={snapshot}
       onNavigateTab={onNavigateTab}
     />,
   );
-  const timersButton = page.getByRole("button", { name: "1 active timer" });
-  await expect.element(timersButton).toBeVisible();
-  await userEvent.click(timersButton);
+  await expect.element(page.getByText(/1 active timer/)).toBeVisible();
+  const openAutomation = page.getByRole("button", { name: "Open Automation" });
+  await expect.element(openAutomation).toBeVisible();
+  await userEvent.click(openAutomation);
   expect(onNavigateTab).toHaveBeenCalledWith("automation");
 });
 
@@ -319,7 +335,9 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours from Hub Settings", 
   mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();
   await using _screen = await render(
-    <ProjectHubOverviewTab
+    <ProjectHubSettingsSheet
+      open
+      onOpenChange={() => {}}
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
       snapshot={makeSnapshot(true, {
@@ -328,11 +346,8 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours from Hub Settings", 
         dedupeWindowMinutes: 60,
         quietHours: { enabled: false, startHour: 22, endHour: 7 },
       })}
-      catchUpBrief={null}
     />,
   );
-
-  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
 
   // Switch politeness level from Balanced -> Quiet using minimal partial patch.
   await userEvent.click(page.getByRole("button", { name: "Quiet" }));
@@ -582,7 +597,7 @@ it("renders out-of-hours Catch-Up Brief with linked PRs, merged PRs, one-click R
   );
 
   // Quiet hours timezone placeholder reflects server timezone inside Hub Settings.
-  await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
+  await userEvent.click(page.getByRole("button", { name: "Configure" }));
   await expect
     .element(page.getByLabelText("Quiet hours timezone"))
     .toHaveAttribute("placeholder", "Europe/London");
@@ -664,14 +679,15 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
     // 1. Unset -> shows Inherit default, allows picking a model.
     {
       await using _screen = await render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onOpenChange={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={makeSnapshotWithCoordinatorModel({ coordinatorModelSelection: null })}
         />,
       );
 
-      await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
       const trigger = page.getByRole("button", { name: "Coordinator model" });
       await expect.element(trigger).toBeVisible();
       await expect.element(trigger).toHaveTextContent("Inherit default");
@@ -701,7 +717,9 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
     {
       updateConfigSpy.mockClear();
       await using _screen = await render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onOpenChange={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={makeSnapshotWithCoordinatorModel({
@@ -720,7 +738,6 @@ it("displays, updates, and clears the Coordinator Model via projectHubUpdateConf
         />,
       );
 
-      await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
       await expect
         .element(page.getByRole("button", { name: "Coordinator model" }))
         .toHaveTextContent("Nova");
@@ -843,14 +860,15 @@ it("requires confirmation before turning off Project Hub and respects disable pe
 
   try {
     await using _screen = await render(
-      <ProjectHubOverviewTab
+      <ProjectHubSettingsSheet
+        open
+        onOpenChange={() => {}}
         environmentId={ENV_ID}
         projectId={PROJECT_ID}
         snapshot={makeSnapshot(true)}
       />,
     );
 
-    await userEvent.click(page.getByRole("button", { name: "Hub settings" }));
     const turnOffButton = page.getByRole("button", { name: "Turn off Hub" });
     await expect.element(turnOffButton).toBeVisible();
     await userEvent.click(turnOffButton);
@@ -884,14 +902,15 @@ it("requires confirmation before turning off Project Hub and respects disable pe
 
     // Without disable permission, the Turn off Hub control is hidden in Hub Settings.
     mockCanDisableHub = false;
-    await using hiddenScreen = await render(
-      <ProjectHubOverviewTab
+    await using _hiddenScreen = await render(
+      <ProjectHubSettingsSheet
+        open
+        onOpenChange={() => {}}
         environmentId={ENV_ID}
         projectId={PROJECT_ID}
         snapshot={makeSnapshot(true)}
       />,
     );
-    await userEvent.click(hiddenScreen.getByRole("button", { name: "Hub settings" }));
     await expect
       .element(page.getByRole("button", { name: "Turn off Hub" }))
       .not.toBeInTheDocument();
@@ -1426,6 +1445,69 @@ it("hides Delivering alerts during normal delivery and humanizes outbox and time
   expect(screen.container.textContent).not.toContain("Delivering alerts");
   await expect.element(page.getByText("Action needed", { exact: true })).toBeVisible();
   expect(page.getByText("delivered", { exact: true }).query()).toBeNull();
-  await expect.element(page.getByText("1 active timer", { exact: true })).toBeVisible();
   expect(page.getByText("fixed_time", { exact: true }).query()).toBeNull();
+});
+
+it("marks all unread Outbox alerts read in one click via projectHubOutboxMarkAllRead", async () => {
+  markAllOutboxReadSpy.mockClear();
+  const base = makeSnapshot(false);
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    outbox: [
+      {
+        id: "outbox-batch-1",
+        projectId: PROJECT_ID,
+        title: "First unread alert",
+        body: "Needs review.",
+        level: "attention",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        deliverAfter: null,
+        deliveredAt: "2026-12-09T02:00:00.000Z",
+        readAt: null,
+        createdAt: "2026-12-09T02:00:00.000Z",
+      },
+      {
+        id: "outbox-batch-2",
+        projectId: PROJECT_ID,
+        title: "Second unread alert",
+        body: "Release published.",
+        level: "digest",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        deliverAfter: null,
+        deliveredAt: "2026-12-09T02:05:00.000Z",
+        readAt: null,
+        createdAt: "2026-12-09T02:05:00.000Z",
+      },
+    ],
+  };
+
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      catchUpBrief={null}
+    />,
+  );
+
+  const markAllBtn = page.getByRole("button", { name: "Mark all read" });
+  await expect.element(markAllBtn).toBeVisible();
+  await userEvent.click(markAllBtn);
+  expect(markAllOutboxReadSpy).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID },
+    }),
+  );
 });

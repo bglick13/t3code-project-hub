@@ -104,8 +104,13 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(state.activeTab).toBe("artifacts");
     expect(state.requestedArtifactId).toBe("artifact-42");
 
-    // Deep-link ?tab=threads lands on the Threads tab.
+    // Deep-link ?tab=threads lands on the Threads tab, and legacy "overview" aliases to "inbox".
+    expect(normalizeProjectHubMobileTab("inbox")).toBe("inbox");
+    expect(normalizeProjectHubMobileTab("overview")).toBe("inbox");
     expect(normalizeProjectHubMobileTab("threads")).toBe("threads");
+    expect(createInitialProjectHubViewState({ deepLink: { tab: "overview" } }).activeTab).toBe(
+      "inbox",
+    );
     expect(createInitialProjectHubViewState({ deepLink: { tab: "threads" } }).activeTab).toBe(
       "threads",
     );
@@ -317,8 +322,8 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       post: ancientPost,
     });
 
-    viewState = selectHubTab(viewState, "overview");
-    expect(viewState.activeTab).toBe("overview");
+    viewState = selectHubTab(viewState, "inbox");
+    expect(viewState.activeTab).toBe("inbox");
     viewState = selectHubTab(viewState, "board");
     expect(viewState.activeTab).toBe("board");
 
@@ -353,7 +358,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     notFoundState = completeBoardPostResolution(notFoundState, "post-deleted", {
       status: "not_found",
     });
-    viewState = selectHubTab(viewState, "overview");
+    viewState = selectHubTab(viewState, "inbox");
     viewState = selectHubTab(viewState, "board");
 
     expect(notFoundState).toMatchObject({
@@ -389,7 +394,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     // 3. Completed "error" notice survives Board -> Overview -> Board and clears on Retry or Dismiss.
     let errorState = createInitialProjectHubBoardState({ postId: "post-transient" });
     errorState = completeBoardPostResolution(errorState, "post-transient", { status: "error" });
-    viewState = selectHubTab(viewState, "overview");
+    viewState = selectHubTab(viewState, "inbox");
     viewState = selectHubTab(viewState, "board");
 
     expect(errorState).toMatchObject({
@@ -455,7 +460,7 @@ describe("ProjectHubViewState and deep-link transitions", () => {
 
     // User types a draft in #decisions, switches to Overview, switches back to Board, and taps "All".
     boardState = setBoardComposerBody(boardState, "Keep my unsent draft @coordinator");
-    viewState = selectHubTab(viewState, "overview");
+    viewState = selectHubTab(viewState, "inbox");
     viewState = selectCompactPane(viewState, "thread");
     boardState = selectBoardChannel(boardState, null);
     expect(boardState).toMatchObject({

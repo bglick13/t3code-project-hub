@@ -15,6 +15,7 @@ import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useQuietThreadShell } from "../../state/entities";
 import type { SidebarHubEntry } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
+import type { ProjectHubTab } from "../projectHub/projectHubUtils";
 import { resolveSidebarFolderDot } from "../Sidebar.logic";
 import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { ProjectFavicon } from "../ProjectFavicon";
@@ -34,7 +35,10 @@ const HUB_DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
 export const SidebarHubSection = memo(function SidebarHubSection(props: {
   entries: readonly SidebarHubEntry[];
   activeKey: string | null;
-  onOpen: (projectRef: ScopedProjectRef) => void;
+  onOpen: (
+    projectRef: ScopedProjectRef,
+    options?: { readonly tab?: ProjectHubTab | undefined },
+  ) => void;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useLocalStorage(HUBS_EXPANDED_KEY, true, Schema.Boolean);
@@ -101,7 +105,10 @@ export const SidebarHubSection = memo(function SidebarHubSection(props: {
 const SidebarHubRow = memo(function SidebarHubRow(props: {
   entry: SidebarHubEntry;
   isActive: boolean;
-  onOpen: (projectRef: ScopedProjectRef) => void;
+  onOpen: (
+    projectRef: ScopedProjectRef,
+    options?: { readonly tab?: ProjectHubTab | undefined },
+  ) => void;
 }) {
   const m = useMessages();
   const { entry } = props;
@@ -128,7 +135,9 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
         data-testid="sidebar-hub-row"
         {...listeners}
         aria-current={props.isActive ? "page" : undefined}
-        onClick={() => props.onOpen(entry.projectRef)}
+        onClick={() =>
+          props.onOpen(entry.projectRef, entry.unreadCount > 0 ? { tab: "inbox" } : undefined)
+        }
         className={cn(
           "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md px-(--sidebar-row-content-inset) text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
           props.isActive

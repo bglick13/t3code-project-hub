@@ -254,8 +254,8 @@ describe("createMobileProjectHubNotificationGate", () => {
       environmentId: "env-devbox",
       projectId: "proj-1",
       alertId: "a9",
-      tab: "overview",
-      deepLink: "/project-hub/env-devbox/proj-1/overview",
+      tab: "inbox",
+      deepLink: "/project-hub/env-devbox/proj-1/inbox",
     });
   });
 });
@@ -337,8 +337,8 @@ describe("startProjectHubNotificationCoordinator", () => {
         environmentId: "env-devbox",
         projectId: "proj-1",
         alertId: "u1",
-        tab: "overview",
-        deepLink: "/project-hub/env-devbox/proj-1/overview",
+        tab: "inbox",
+        deepLink: "/project-hub/env-devbox/proj-1/inbox",
       },
     });
 

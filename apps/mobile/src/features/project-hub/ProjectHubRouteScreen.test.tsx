@@ -15,6 +15,8 @@ let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNo
 let capturedWorkspaceProps: {
   readonly boardSearchOpen?: boolean;
   readonly boardFilterSheetOpen?: boolean;
+  readonly hubSettingsOpen?: boolean;
+  readonly onOpenProjectSettings?: () => void;
   readonly onBoardChromeStateChange?: (state: {
     readonly active: boolean;
     readonly hasSearchQuery: boolean;
@@ -101,6 +103,8 @@ vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
     renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
     boardSearchOpen?: boolean;
     boardFilterSheetOpen?: boolean;
+    hubSettingsOpen?: boolean;
+    onOpenProjectSettings?: () => void;
     onBoardChromeStateChange?: (state: {
       readonly active: boolean;
       readonly hasSearchQuery: boolean;
@@ -114,6 +118,7 @@ vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
         data-testid="workspace"
         data-board-search-open={String(props.boardSearchOpen ?? false)}
         data-board-filter-open={String(props.boardFilterSheetOpen ?? false)}
+        data-hub-settings-open={String(props.hubSettingsOpen ?? false)}
       />
     );
   },
@@ -242,14 +247,21 @@ it("owns project identity, settings, wake, and Board search/filter actions in th
     expect(appBar?.textContent).toContain("Pangram Verify");
     expect(container.textContent).not.toContain("/home/ben/pangram");
 
-    // Wake and Project settings actions live in the AppBar.
+    // Wake and Hub settings actions live in the AppBar (Project settings is linked inside Hub settings).
     expect(container.querySelector('button[aria-label="Wake Coordinator"]')).not.toBeNull();
     const gearButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Project settings for Pangram Verify"]',
+      'button[aria-label="Hub settings"]',
     );
     expect(gearButton).not.toBeNull();
     act(() => {
       gearButton!.click();
+    });
+
+    expect(
+      container.querySelector('[data-testid="workspace"]')?.getAttribute("data-hub-settings-open"),
+    ).toBe("true");
+    act(() => {
+      capturedWorkspaceProps?.onOpenProjectSettings?.();
     });
 
     expect(dispatchSpy).toHaveBeenCalledExactlyOnceWith({

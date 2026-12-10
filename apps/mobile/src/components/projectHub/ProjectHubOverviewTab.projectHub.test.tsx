@@ -17,6 +17,7 @@ const PROJECT_ID = ProjectId.make("proj-overview-batch3");
 
 const updateConfigSpy = vi.fn();
 const disableHubSpy = vi.fn();
+const markAllReadSpy = vi.fn();
 const confirmSpy = vi.fn();
 
 vi.mock("react-native", () => {
@@ -177,6 +178,7 @@ vi.mock("../../state/server", () => {
       projectHubDisable: { __mockKind: "disableHub", permissionAtom: () => allow },
       projectHubOutboxList: { __mockKind: "listOutbox", permissionAtom: () => allow },
       projectHubOutboxMarkRead: { __mockKind: "markRead", permissionAtom: () => allow },
+      projectHubOutboxMarkAllRead: { __mockKind: "markAllRead", permissionAtom: () => allow },
       projectHubOutboxDismiss: { __mockKind: "dismiss", permissionAtom: () => allow },
     },
   };
@@ -185,11 +187,16 @@ vi.mock("../../state/use-atom-command", () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
     if (cmd?.__mockKind === "updateConfig") updateConfigSpy(payload);
     if (cmd?.__mockKind === "disableHub") disableHubSpy(payload);
+    if (cmd?.__mockKind === "markAllRead") {
+      markAllReadSpy(payload);
+      return { _tag: "Success" as const, value: { markedCount: 1 } };
+    }
     return { _tag: "Success" as const, value: {} };
   }) as never,
 }));
 
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 
 function makeSnapshot(): ProjectHubSnapshot {
   const now = "2026-12-09T10:00:00.000Z";
@@ -236,7 +243,7 @@ function makeSnapshot(): ProjectHubSnapshot {
   };
 }
 
-it("edits flattened Quiet Hours, toggles DND, and turns off Project Hub from the native Hub settings sheet", async () => {
+it("edits Project Goal, flattened Quiet Hours, toggles DND, and turns off Project Hub from the native Hub settings sheet", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   updateConfigSpy.mockReset();
   disableHubSpy.mockReset();
@@ -248,24 +255,25 @@ it("edits flattened Quiet Hours, toggles DND, and turns off Project Hub from the
   try {
     await act(async () => {
       root.render(
-        <ProjectHubOverviewTab
+        <ProjectHubSettingsSheet
+          open
+          onClose={() => {}}
           environmentId={ENV_ID}
           projectId={PROJECT_ID}
           snapshot={makeSnapshot()}
-          activeWorkerCount={0}
           onOpenThread={() => {}}
-          onOpenArtifact={() => {}}
         />,
       );
     });
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('button[aria-label="Hub settings"]')!.click();
-    });
     const sheet = container.querySelector<HTMLElement>(
       '[role="dialog"][aria-label="Hub settings"]',
     )!;
     expect(sheet).not.toBeNull();
+    // Project Goal lives at the top of the Hub settings sheet.
+    const sheetText = sheet.textContent ?? "";
+    expect(sheetText.indexOf("Project Goal")).toBeGreaterThan(-1);
+    expect(sheetText.indexOf("Project Goal")).toBeLessThan(sheetText.indexOf("Politeness & DND"));
 
     // Toggle Do Not Disturb switch.
     const dndSwitch = sheet.querySelector<HTMLButtonElement>(
@@ -340,6 +348,66 @@ it("edits flattened Quiet Hours, toggles DND, and turns off Project Hub from the
     });
     expect(confirmSpy).toHaveBeenCalledTimes(1);
     expect(disableHubSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID },
+    });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("marks all unread Outbox alerts read in one tap from the mobile Inbox tab", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  markAllReadSpy.mockReset();
+
+  const base = makeSnapshot();
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    outbox: [
+      {
+        id: "msg-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Build waiting for review",
+        body: "Please check build logs.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-12-09T10:00:00.000Z",
+        deliveredAt: "2026-12-09T10:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const markAllBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Mark all read",
+    );
+    expect(markAllBtn).toBeDefined();
+    await act(async () => {
+      markAllBtn!.click();
+    });
+    expect(markAllReadSpy).toHaveBeenCalledWith({
       environmentId: ENV_ID,
       input: { projectId: PROJECT_ID },
     });

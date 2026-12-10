@@ -2935,6 +2935,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:outbox-mark-read",
       tag: WS_METHODS.projectHubOutboxMarkRead,
     }),
+    projectHubOutboxMarkAllRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-mark-all-read",
+      tag: WS_METHODS.projectHubOutboxMarkAllRead,
+    }),
     projectHubOutboxDismiss: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:outbox-dismiss",
       tag: WS_METHODS.projectHubOutboxDismiss,

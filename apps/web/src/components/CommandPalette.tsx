@@ -2144,6 +2144,8 @@ function OpenCommandPaletteDialog(props: {
       searchTerms: [
         "project hub",
         "hub",
+        "inbox",
+        "outbox",
         "coordinator",
         "board",
         "memory",

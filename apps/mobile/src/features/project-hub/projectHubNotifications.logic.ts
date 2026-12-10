@@ -190,7 +190,7 @@ export function buildProjectHubUrgentNotificationContent(input: {
   const deepLink = encodeProjectHubDeepLink({
     environmentId: String(input.environmentId),
     projectId: String(input.projectId),
-    tab: "overview",
+    tab: "inbox",
   });
   return {
     identifier: projectHubNotificationIdentifier(
@@ -205,7 +205,7 @@ export function buildProjectHubUrgentNotificationContent(input: {
       environmentId: String(input.environmentId),
       projectId: String(input.projectId),
       alertId: input.alert.id,
-      tab: "overview" as const,
+      tab: "inbox" as const,
       ...(deepLink ? { deepLink } : {}),
     },
   };

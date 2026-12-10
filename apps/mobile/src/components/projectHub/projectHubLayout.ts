@@ -18,7 +18,7 @@ import type {
 
 import type { SplitPageMode } from "../../features/layout/split-page";
 
-export type ProjectHubMobileTab = "overview" | "threads" | "board" | "memory" | "artifacts";
+export type ProjectHubMobileTab = "inbox" | "threads" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = SplitPageMode;
 export type ProjectHubBoardView = "tasks" | "posts";
@@ -66,6 +66,8 @@ export function normalizeProjectHubMobileTab(
 ): ProjectHubMobileTab | null {
   switch (value) {
     case "overview":
+    case "inbox":
+      return "inbox";
     case "threads":
     case "board":
     case "memory":
@@ -475,7 +477,7 @@ export function createInitialProjectHubViewState(input?: {
     nonEmptyParam(input?.deepLink?.channelId) !== null ||
     nonEmptyParam(input?.deepLink?.postId) !== null ||
     nonEmptyParam(input?.deepLink?.taskId) !== null;
-  const activeTab = deepLinkTab ?? (hasBoardDeepLink ? "board" : (input?.initialTab ?? "overview"));
+  const activeTab = deepLinkTab ?? (hasBoardDeepLink ? "board" : (input?.initialTab ?? "inbox"));
 
   return {
     activeTab,

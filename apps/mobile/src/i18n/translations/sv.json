@@ -14442,19 +14442,6 @@
   "d5b2b4436d9f0f28": "Koordinatormodell",
   "e10760e1963552d1": "Primär modell för koordinatorsessioner och rotationer. Lämna oangivet för att ärva projektets standard.",
   "2c2b437431e4cd1d": "Inga leverantörer tillgängliga",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -14486,7 +14473,6 @@
   "36c41d0d11bf948e": "Tidszon (valfritt)",
   "41dfb2b206ae1806": "Start- och sluttid måste vara olika.",
   "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
-  "fa98c79005d67207": "Utkorg",
   "e31af8cf3fec2376": "Inga meddelanden i utkorgen ännu.",
   "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst.",
   "bad1a3ceba8f76d1": "Arbetartråd",
@@ -14501,7 +14487,6 @@
   "2e43360fd0ef13e1": "Skapa koordinatortråd",
   "47c8eb0cdb708ecc": "Projekthubb är inte tillgänglig i den här miljön",
   "10b398d0e0cfd5e9": "Den här servern annonserar inte stöd för Projekthubb. Uppgradera till en version med Projekthubb aktiverat för att använda arbetsytan.",
-  "3ac42a97a191eade": "Översikt",
   "081f0674287a720d": "Tavla",
   "d2ba7eb85d867371": "Minne",
   "effc7ac3cd09fe7d": "Artefakter",
@@ -14705,7 +14690,6 @@
   "339949d9edb7107b": "Schemalagda automatiseringar",
   "53725c37920083e5": "Ny",
   "285e645e9534a304": "Schemalägg återkommande kontroller, dagliga sammanfattningar eller enstaka uppföljningar för det här projektet.",
-  "e4f9da8032780cbe": [["mode"], " · Max ", ["rounds"], " granskningsrundor"],
   "792a5a0c72dd716a": "Välj ett datum och en tid i framtiden.",
   "e7b842e0ffdf590b": [
     [
@@ -15027,13 +15011,8 @@
   "f86b325acc1b8d29": "För mig",
   "e674e3729006eead": "Dölj",
   "1faab9dedcc174db": "Visa",
-  "320ccb49498edcc0": ["Alla ", ["count"], " trådar"],
-  "77b7474f58da2abe": ["Alla ", ["count"], " →"],
   "26ea1bc60a71e117": "Väntar på dig",
-  "2a020abb4be87add": ["Arbetare: ", ["count"]],
   "5d2c42a3e865399f": "Allt klart · 0 olästa",
-  "fe938b7321682c8c": "Aktiva trådar",
-  "8de35d907698b144": "Inga aktiva arbetartrådar",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " pågår · ",
@@ -15062,16 +15041,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " beslut väntar · svara i Översikt"],
-        "other": [["count"], " beslut väntar · svara i Översikt"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Byt sida på panelerna",
   "ea7800c92f6c5bd3": "Trådar",
   "038370608bf2d668": "Coordinator till vänster",
@@ -15232,17 +15201,11 @@
   "c0beddfa1f2c9a0b": "Kanal",
   "f84c7cb1caf887ef": "Filtrera etiketter",
   "4f113bb0bc732b3d": "Rensa",
-  "5a42afbd6757501c": "Arbetare",
-  "cc5bfc6456de8659": ["Redo: ", ["count"]],
-  "ba5924d6fa1fde94": "Pågår",
-  "ab9844c7a84c2c12": ["Pågår: ", ["count"]],
-  "bd4d4cf6a7506d49": ["Blockerade: ", ["count"]],
   "daeb6cea59afc1ab": "Hub-inställningar",
   "2ef3ae8943716798": "Stör ej",
   "0df4ae25034be93a": "Eskalera olösta P1",
   "48ac658eee08010e": "Projektinställningar",
   "3e56296f4134ac75": "Stäng av Project Hub",
-  "37f3ed08493bb8a2": "Hub-inställningar",
   "a995caf426e53b16": "Aviseringsfrekvens",
   "43a6c71a9278bfeb": "Stör ej",
   "9e4a9b1b6907630f": "Tysta timmar",
@@ -15252,5 +15215,38 @@
   "a9c7da88b939a58c": "Inga meddelanden för dig ännu",
   "487aa75e894481bc": "Bakgrundsuppdateringar är hopfällda ovan. Byt till All aktivitet för att visa hela flödet.",
   "84883db3b764ad28": "Byt till All aktivitet",
-  "f362a496559dac08": "Skicka ett meddelande till Koordinatorn eller byt till All aktivitet för att se bakgrundsuppdateringar."
+  "f362a496559dac08": "Skicka ett meddelande till Koordinatorn eller byt till All aktivitet för att se bakgrundsuppdateringar.",
+  "5d3146962b8aae3a": "Kunde inte markera meddelanden som lästa",
+  "6fe02f72ebeedc56": "Konfigurera",
+  "403e285c3f647471": "Markera alla som lästa",
+  "85409ca587990be9": "Öppna tavlan",
+  "773fb6a8bc0837e9": "Aviseringar återupptagna för den här sessionen.",
+  "d0999ec5a1f8e596": "Icke-brådskande koordinatoraviseringar skjuts upp.",
+  "6b9a9361bbf3da0a": "Inkorg",
+  "a58c017143a743c7": [
+    "Körs för närvarande på reservmodellen ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "istället för ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " väntande beslut · svara i Inkorgen"],
+        "other": [["count"], " väntande beslut · svara i Inkorgen"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Inkorg"
 }

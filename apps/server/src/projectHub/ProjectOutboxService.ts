@@ -434,6 +434,10 @@ export class ProjectOutboxService extends Context.Service<
       messageId: string,
       nowIso?: string | undefined,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly markAllRead: (
+      projectId: ProjectId,
+      nowIso?: string | undefined,
+    ) => Effect.Effect<{ readonly markedCount: number }, ProjectHubStorageError>;
     readonly dismiss: (
       projectId: ProjectId,
       messageId: string,
@@ -1379,6 +1383,37 @@ const make = Effect.gen(function* () {
     return decoded;
   });
 
+  const markAllRead: ProjectOutboxService["Service"]["markAllRead"] = Effect.fn(
+    "ProjectOutboxService.markAllRead",
+  )(function* (projectId, overrideNowIso) {
+    const updatedRows = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const now = overrideNowIso ?? (yield* nowIso);
+        return yield* db.sql<OutboxRow>`
+          UPDATE hub_outbox_messages
+          SET status = 'read', read_at = ${now}
+          WHERE project_id = ${projectId}
+            AND status = 'delivered'
+            AND level IN ('digest', 'attention', 'urgent')
+          RETURNING *
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "outbox.markAllRead", cause }),
+          ),
+        );
+      }),
+    );
+    if (updatedRows.length === 0) {
+      return { markedCount: 0 };
+    }
+    const decoded = updatedRows.map(decodeRow);
+    yield* configService.notifyChange({ projectId, area: "outbox" });
+    for (const message of decoded) {
+      yield* PubSub.publish(stateChangedPubSub, { kind: "dismissed", message });
+    }
+    return { markedCount: decoded.length };
+  });
+
   const dismiss: ProjectOutboxService["Service"]["dismiss"] = Effect.fn(
     "ProjectOutboxService.dismiss",
   )(function* (projectId, messageId) {
@@ -1787,6 +1822,7 @@ const make = Effect.gen(function* () {
     listForSnapshot,
     counts,
     markRead,
+    markAllRead,
     dismiss,
     answer,
     unreadCount,

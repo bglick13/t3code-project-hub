@@ -202,6 +202,14 @@ describe("sidebar Hubs section", () => {
     expect(navigate).toHaveBeenCalledExactlyOnceWith({
       to: "/project-hub/$environmentId/$projectId",
       params: { environmentId: local, projectId: "marketing" },
+      search: { tab: "inbox" },
+    });
+
+    navigate.mockClear();
+    await userEvent.click(rows.nth(0));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/project-hub/$environmentId/$projectId",
+      params: { environmentId: local, projectId: "infra" },
     });
 
     await userEvent.click(screen.getByTestId("sidebar-hubs-toggle"));

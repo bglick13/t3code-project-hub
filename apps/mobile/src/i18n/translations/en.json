@@ -14377,19 +14377,6 @@
   "d5b2b4436d9f0f28": "Coordinator Model",
   "e10760e1963552d1": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
   "2c2b437431e4cd1d": "No providers available",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -14421,7 +14408,6 @@
   "36c41d0d11bf948e": "Timezone (optional)",
   "41dfb2b206ae1806": "Start and end hours must be different.",
   "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
-  "fa98c79005d67207": "Outbox",
   "e31af8cf3fec2376": "No outbox messages yet.",
   "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime.",
   "bad1a3ceba8f76d1": "Worker thread",
@@ -14436,7 +14422,6 @@
   "2e43360fd0ef13e1": "Create Coordinator Thread",
   "47c8eb0cdb708ecc": "Project Hub is not available on this environment",
   "10b398d0e0cfd5e9": "This server does not advertise Project Hub support. Upgrade it to a build with Project Hub enabled to use this workspace.",
-  "3ac42a97a191eade": "Overview",
   "081f0674287a720d": "Board",
   "d2ba7eb85d867371": "Memory",
   "effc7ac3cd09fe7d": "Artifacts",
@@ -14640,7 +14625,6 @@
   "339949d9edb7107b": "Scheduled Automations",
   "53725c37920083e5": "New",
   "285e645e9534a304": "Schedule recurring checks, daily summaries, or one-time follow-ups for this project.",
-  "e4f9da8032780cbe": [["mode"], " · Max ", ["rounds"], " review rounds"],
   "792a5a0c72dd716a": "Pick a date and time in the future.",
   "e7b842e0ffdf590b": [
     [
@@ -14962,13 +14946,8 @@
   "f86b325acc1b8d29": "For me",
   "e674e3729006eead": "Hide",
   "1faab9dedcc174db": "Show",
-  "320ccb49498edcc0": ["All ", ["count"], " threads"],
-  "77b7474f58da2abe": ["All ", ["count"], " →"],
   "26ea1bc60a71e117": "Waiting on you",
-  "2a020abb4be87add": ["Workers: ", ["count"]],
   "5d2c42a3e865399f": "All caught up · 0 unread",
-  "fe938b7321682c8c": "Active threads",
-  "8de35d907698b144": "No active worker threads",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " in flight · ",
@@ -14997,16 +14976,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decision waiting · answer it on the Overview"],
-        "other": [["count"], " decisions waiting · answer them on the Overview"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Swap panes",
   "ea7800c92f6c5bd3": "Threads",
   "038370608bf2d668": "Coordinator on the left",
@@ -15167,17 +15136,11 @@
   "c0beddfa1f2c9a0b": "Channel",
   "f84c7cb1caf887ef": "Filter labels",
   "4f113bb0bc732b3d": "Clear",
-  "5a42afbd6757501c": "Workers",
-  "cc5bfc6456de8659": ["Ready: ", ["count"]],
-  "ba5924d6fa1fde94": "In flight",
-  "ab9844c7a84c2c12": ["In flight: ", ["count"]],
-  "bd4d4cf6a7506d49": ["Blocked: ", ["count"]],
   "daeb6cea59afc1ab": "Hub settings",
   "2ef3ae8943716798": "Do Not Disturb",
   "0df4ae25034be93a": "Escalate unresolved P1",
   "48ac658eee08010e": "Project settings",
   "3e56296f4134ac75": "Turn off Project Hub",
-  "37f3ed08493bb8a2": "Hub settings",
   "a995caf426e53b16": "Alert cadence",
   "43a6c71a9278bfeb": "Do Not Disturb",
   "9e4a9b1b6907630f": "Quiet hours",
@@ -15187,5 +15150,38 @@
   "a9c7da88b939a58c": "No messages for you yet",
   "487aa75e894481bc": "Background updates are collapsed above. Switch to All activity to view the full feed.",
   "84883db3b764ad28": "Switch to All activity",
-  "f362a496559dac08": "Send a message to talk to the Coordinator, or switch to All activity to see background updates."
+  "f362a496559dac08": "Send a message to talk to the Coordinator, or switch to All activity to see background updates.",
+  "5d3146962b8aae3a": "Could not mark messages as read",
+  "6fe02f72ebeedc56": "Configure",
+  "403e285c3f647471": "Mark all read",
+  "85409ca587990be9": "Open board",
+  "773fb6a8bc0837e9": "Alerts resumed for this session.",
+  "d0999ec5a1f8e596": "Non-urgent coordinator alerts are deferred.",
+  "6b9a9361bbf3da0a": "Inbox",
+  "a58c017143a743c7": [
+    "Currently running on fallback model ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "instead of ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decision waiting · answer in Inbox"],
+        "other": [["count"], " decisions waiting · answer in Inbox"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Inbox"
 }

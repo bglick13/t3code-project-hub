@@ -50,6 +50,7 @@ import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
 import {
   applyDeepLinkToBoardState,
@@ -82,6 +83,7 @@ function HubUnderlineTabBar(props: {
   readonly options: ReadonlyArray<{
     readonly value: ProjectHubMobileTab;
     readonly label: string;
+    readonly badge?: { readonly count: number; readonly urgent: boolean } | undefined;
   }>;
   readonly selected: ProjectHubMobileTab;
   readonly onSelect: (tab: ProjectHubMobileTab) => void;
@@ -95,17 +97,18 @@ function HubUnderlineTabBar(props: {
     >
       {props.options.map((option) => {
         const isSelected = option.value === props.selected;
+        const badge = option.badge;
         return (
           <Pressable
             key={option.value}
             accessibilityRole="tab"
             accessibilityState={{ selected: isSelected }}
-            accessibilityLabel={option.label}
+            accessibilityLabel={badge ? `${option.label} (${badge.count})` : option.label}
             onPress={() => props.onSelect(option.value)}
             className={
               isSelected
-                ? "border-b-2 border-foreground pb-2 pt-1.5"
-                : "border-b-2 border-transparent pb-2 pt-1.5 active:opacity-70"
+                ? "flex-row items-center gap-1.5 border-b-2 border-foreground pb-2 pt-1.5"
+                : "flex-row items-center gap-1.5 border-b-2 border-transparent pb-2 pt-1.5 active:opacity-70"
             }
           >
             <Text
@@ -119,6 +122,26 @@ function HubUnderlineTabBar(props: {
             >
               {option.label}
             </Text>
+            {badge ? (
+              <View
+                className={
+                  badge.urgent
+                    ? "min-w-[18px] items-center justify-center rounded-full bg-danger px-1.5 py-0.5"
+                    : "min-w-[18px] items-center justify-center rounded-full bg-warning px-1.5 py-0.5"
+                }
+              >
+                <Text
+                  textRole="micro"
+                  className={
+                    badge.urgent
+                      ? "font-t3-bold text-danger-foreground"
+                      : "font-t3-bold text-warning-foreground"
+                  }
+                >
+                  {badge.count}
+                </Text>
+              </View>
+            ) : null}
           </Pressable>
         );
       })}
@@ -221,6 +244,8 @@ export function ProjectHubWorkspace(props: {
   readonly onBoardSearchOpenChange?: ((open: boolean) => void) | undefined;
   readonly boardFilterSheetOpen?: boolean | undefined;
   readonly onBoardFilterSheetOpenChange?: ((open: boolean) => void) | undefined;
+  readonly hubSettingsOpen?: boolean | undefined;
+  readonly onHubSettingsOpenChange?: ((open: boolean) => void) | undefined;
   readonly onBoardChromeStateChange?: ((state: ProjectHubBoardChromeState) => void) | undefined;
   readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
@@ -248,6 +273,15 @@ export function ProjectHubWorkspace(props: {
     createInitialProjectHubBoardState(props.deepLink),
   );
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+  const [localHubSettingsOpen, setLocalHubSettingsOpen] = useState(false);
+  const hubSettingsOpen = props.hubSettingsOpen ?? localHubSettingsOpen;
+  const setHubSettingsOpen = (open: boolean) => {
+    if (props.onHubSettingsOpenChange) {
+      props.onHubSettingsOpenChange(open);
+    } else {
+      setLocalHubSettingsOpen(open);
+    }
+  };
   const [outboxCustomDrafts, setOutboxCustomDrafts] = useState<
     ReadonlyMap<string, OutboxCustomReplyDraft>
   >(() => new Map());
@@ -334,7 +368,7 @@ export function ProjectHubWorkspace(props: {
   if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
     setAutoFocusedBriefAt(catchUpBrief.generatedAt);
     if (props.deepLink?.tab === undefined) {
-      setViewState((prev) => selectHubTab(prev, "overview"));
+      setViewState((prev) => selectHubTab(prev, "inbox"));
     }
   }
 
@@ -413,11 +447,12 @@ export function ProjectHubWorkspace(props: {
   })();
   const outboxCounts = resolveProjectHubOutboxCounts(props.snapshot);
   const unreadOutboxCount = outboxCounts.unread;
+  const urgentUnreadCount = outboxCounts.urgentUnread;
   const openOutboxQuestionCount = openOutboxQuestions(
     outboxWithRetainedDrafts,
     retainedOutboxDraftIds,
   ).length;
-  const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "overview");
+  const showCoordinatorOutbox = !(isSplitPane && viewState.activeTab === "inbox");
 
   const handleSelectThread = (threadId: ThreadId) => {
     setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, splitPage.mode));
@@ -462,22 +497,33 @@ export function ProjectHubWorkspace(props: {
   const tabOptions = PROJECT_HUB_MOBILE_TABS.map((tab) => ({
     value: tab.value,
     label: resolveMessage(tab.label),
+    ...(tab.value === "inbox" && unreadOutboxCount > 0
+      ? { badge: { count: unreadOutboxCount, urgent: urgentUnreadCount > 0 } }
+      : {}),
   }));
 
   const compactPaneOptions: ReadonlyArray<{
     readonly value: ProjectHubCompactPane;
     readonly label: string;
   }> = [
-    { value: "hub", label: gt`Hub` },
+    {
+      value: "hub",
+      label:
+        unreadOutboxCount > 0
+          ? gt({
+              context: "Project Hub compact pane with unread count",
+            })`Hub · ${{ count: unreadOutboxCount }}`
+          : gt`Hub`,
+    },
     {
       value: "thread",
       label:
         viewState.inspectedThreadId !== null
           ? gt`Worker`
-          : unreadOutboxCount > 0
+          : openOutboxQuestionCount > 0
             ? gt({
                 context: "Project Hub compact pane with unread count",
-              })`Coordinator · ${{ count: unreadOutboxCount }}`
+              })`Coordinator · ${{ count: openOutboxQuestionCount }}`
             : gt({ context: "Project Hub compact pane" })`Coordinator`,
     },
   ];
@@ -589,7 +635,7 @@ export function ProjectHubWorkspace(props: {
         activeThreadId={activeThreadId}
         coordinatorThreadId={coordinatorThreadId}
         isWorkerThread={isInspectingWorker}
-        unreadOutboxCount={unreadOutboxCount}
+        unreadOutboxCount={openOutboxQuestionCount}
         onReturnToCoordinator={handleJumpToCoordinator}
         onOpenFullscreenThread={props.onOpenFullscreenThread}
       />
@@ -617,8 +663,8 @@ export function ProjectHubWorkspace(props: {
               {gt`${plural(
                 { count: openOutboxQuestionCount },
                 {
-                  one: part`${{ count: openOutboxQuestionCount }} decision waiting · answer it on the Overview`,
-                  other: part`${{ count: openOutboxQuestionCount }} decisions waiting · answer them on the Overview`,
+                  one: part`${{ count: openOutboxQuestionCount }} decision waiting · answer in Inbox`,
+                  other: part`${{ count: openOutboxQuestionCount }} decisions waiting · answer in Inbox`,
                 },
               )}`}
               {coordinatorOnLeft ? " →" : " ←"}
@@ -705,7 +751,7 @@ export function ProjectHubWorkspace(props: {
           </Pressable>
         </View>
       ) : null}
-      {viewState.activeTab === "overview" ? (
+      {viewState.activeTab === "inbox" ? (
         <ProjectHubOverviewTab
           environmentId={props.environmentId}
           projectId={props.projectId}
@@ -722,6 +768,7 @@ export function ProjectHubWorkspace(props: {
           onCustomDraftChange={handleOutboxCustomDraftChange}
           onSyncRetainedDraftMessages={handleSyncRetainedDraftMessages}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
+          onOpenHubSettings={() => setHubSettingsOpen(true)}
           onOpenProjectSettings={props.onOpenProjectSettings}
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
           onOpenBoardStatus={handleOpenBoardStatus}
@@ -735,7 +782,7 @@ export function ProjectHubWorkspace(props: {
           selectedThreadId={viewState.inspectedThreadId}
           scrollsToTop={showHubPane}
           onSelectThread={handleSelectThread}
-          onSwitchToOverview={() => setViewState((prev) => selectHubTab(prev, "overview"))}
+          onSwitchToOverview={() => setHubSettingsOpen(true)}
         />
       ) : viewState.activeTab === "board" ? (
         <ProjectHubBoardTab
@@ -878,6 +925,17 @@ export function ProjectHubWorkspace(props: {
           {hubPaneContent}
         </View>
       </View>
+
+      <ProjectHubSettingsSheet
+        open={hubSettingsOpen}
+        onClose={() => setHubSettingsOpen(false)}
+        environmentId={props.environmentId}
+        projectId={props.projectId}
+        project={props.project}
+        snapshot={props.snapshot}
+        onOpenThread={handleSelectThread}
+        onOpenProjectSettings={props.onOpenProjectSettings}
+      />
     </View>
   );
 }

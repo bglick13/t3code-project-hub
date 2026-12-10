@@ -169,7 +169,7 @@ describe("outboxChoiceFromResponse", () => {
 
   it("leaves the existing deep link routing intact for clients that predate buttons", () => {
     expect(extractAgentNotificationDeepLink(response("hub-choice-option-0"))).toBe(
-      "/project-hub/env-devbox/proj-1/overview",
+      "/project-hub/env-devbox/proj-1/inbox",
     );
   });
 });

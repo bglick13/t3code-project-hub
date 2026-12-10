@@ -6,6 +6,8 @@ import {
   formatTimerSchedule,
   getTaskLeaseAlert,
   outboxLevelLabel,
+  parseProjectHubTab,
+  PROJECT_HUB_TABS,
   timerKindLabel,
 } from "./projectHubUtils";
 
@@ -58,6 +60,21 @@ describe("projectHubUtils (web)", () => {
     expect(timerKindLabel("interval")).toBe("Repeating");
     expect(timerKindLabel("followup")).toBe("One-time");
     expect(timerKindLabel("dream")).toBe("Dream");
+  });
+
+  it("places Inbox first in PROJECT_HUB_TABS and aliases legacy overview tab links to inbox", () => {
+    expect(PROJECT_HUB_TABS.map((tab) => tab.value)).toEqual([
+      "inbox",
+      "threads",
+      "board",
+      "memory",
+      "artifacts",
+      "automation",
+    ]);
+    expect(parseProjectHubTab("inbox")).toBe("inbox");
+    expect(parseProjectHubTab("overview")).toBe("inbox");
+    expect(parseProjectHubTab("automation")).toBe("automation");
+    expect(parseProjectHubTab("unknown")).toBeUndefined();
 
     expect(boardPostKindLabel("decision")).toBe("Decision");
     expect(boardPostKindLabel("handoff")).toBe("Handoff");

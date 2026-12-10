@@ -155,12 +155,12 @@ export function startProjectHubNotifications(
       requestProjectHubTabFocus(registry, {
         environmentId,
         projectId,
-        tab: "overview",
+        tab: "inbox",
       });
       void router.navigate({
         to: "/project-hub/$environmentId/$projectId",
         params: { environmentId, projectId },
-        search: { tab: "overview" },
+        search: { tab: "inbox" },
       });
     };
 

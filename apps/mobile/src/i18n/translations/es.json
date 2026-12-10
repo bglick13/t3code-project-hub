@@ -14614,19 +14614,6 @@
   "d5b2b4436d9f0f28": "Modelo del coordinador",
   "e10760e1963552d1": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
   "2c2b437431e4cd1d": "No hay proveedores disponibles",
-  "dce80efb754257c1": [
-    "Currently running on fallback model ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " instead of ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "0351f8dc3a5ed5fe": [
     "Currently running on a fallback model instead of",
     " ",
@@ -14658,7 +14645,6 @@
   "36c41d0d11bf948e": "Zona horaria (opcional)",
   "41dfb2b206ae1806": "Las horas de inicio y fin deben ser distintas.",
   "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
-  "fa98c79005d67207": "Bandeja de salida",
   "e31af8cf3fec2376": "Aún no hay mensajes en la bandeja de salida.",
   "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento.",
   "bad1a3ceba8f76d1": "Hilo del worker",
@@ -14673,7 +14659,6 @@
   "2e43360fd0ef13e1": "Crear hilo coordinador",
   "47c8eb0cdb708ecc": "El Hub del proyecto no está disponible en este entorno",
   "10b398d0e0cfd5e9": "Este servidor no anuncia compatibilidad con el Hub del proyecto. Actualízalo a una compilación con Hub del proyecto habilitado para usar este espacio de trabajo.",
-  "3ac42a97a191eade": "Resumen",
   "081f0674287a720d": "Tablero",
   "d2ba7eb85d867371": "Memoria",
   "effc7ac3cd09fe7d": "Artefactos",
@@ -14877,7 +14862,6 @@
   "339949d9edb7107b": "Automatizaciones programadas",
   "53725c37920083e5": "Nueva",
   "285e645e9534a304": "Programa comprobaciones periódicas, resúmenes diarios o seguimientos puntuales para este proyecto.",
-  "e4f9da8032780cbe": [["mode"], " · Máx. ", ["rounds"], " rondas de revisión"],
   "792a5a0c72dd716a": "Elige una fecha y hora futuras.",
   "e7b842e0ffdf590b": [
     [
@@ -15199,13 +15183,8 @@
   "f86b325acc1b8d29": "Para mí",
   "e674e3729006eead": "Ocultar",
   "1faab9dedcc174db": "Mostrar",
-  "320ccb49498edcc0": ["Todos los ", ["count"], " hilos"],
-  "77b7474f58da2abe": ["Todos (", ["count"], ") →"],
   "26ea1bc60a71e117": "Esperándote",
-  "2a020abb4be87add": ["Workers: ", ["count"]],
   "5d2c42a3e865399f": "Todo al día · 0 sin leer",
-  "fe938b7321682c8c": "Hilos activos",
-  "8de35d907698b144": "No hay hilos de workers activos",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " en curso · ",
@@ -15234,16 +15213,6 @@
   "35b3b927decc38e7": ["Coordinator · ", ["count"]],
   "521a624e54d37170": "Coordinator",
   "f1aaaf7d81a149ea": ["Coordinator · ", ["count"]],
-  "316e4fb857b5a5cd": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " decisión pendiente · respóndela en General"],
-        "other": [["count"], " decisiones pendientes · respóndelas en General"]
-      }
-    ]
-  ],
   "46e0242e6910f932": "Intercambiar paneles",
   "ea7800c92f6c5bd3": "Hilos",
   "038370608bf2d668": "Coordinator a la izquierda",
@@ -15404,17 +15373,11 @@
   "c0beddfa1f2c9a0b": "Canal",
   "f84c7cb1caf887ef": "Filtrar etiquetas",
   "4f113bb0bc732b3d": "Borrar",
-  "5a42afbd6757501c": "Workers",
-  "cc5bfc6456de8659": ["Listas: ", ["count"]],
-  "ba5924d6fa1fde94": "En curso",
-  "ab9844c7a84c2c12": ["En curso: ", ["count"]],
-  "bd4d4cf6a7506d49": ["Bloqueadas: ", ["count"]],
   "daeb6cea59afc1ab": "Ajustes del Hub",
   "2ef3ae8943716798": "No molestar",
   "0df4ae25034be93a": "Escalar P1 sin resolver",
   "48ac658eee08010e": "Ajustes del proyecto",
   "3e56296f4134ac75": "Desactivar Project Hub",
-  "37f3ed08493bb8a2": "Ajustes del Hub",
   "a995caf426e53b16": "Frecuencia de alertas",
   "43a6c71a9278bfeb": "No molestar",
   "9e4a9b1b6907630f": "Horas de silencio",
@@ -15424,5 +15387,38 @@
   "a9c7da88b939a58c": "Aún no hay mensajes para ti",
   "487aa75e894481bc": "Las actualizaciones en segundo plano están contraídas arriba. Cambia a Toda la actividad para ver el flujo completo.",
   "84883db3b764ad28": "Cambiar a Toda la actividad",
-  "f362a496559dac08": "Envía un mensaje para hablar con el Coordinador o cambia a Toda la actividad para ver las actualizaciones en segundo plano."
+  "f362a496559dac08": "Envía un mensaje para hablar con el Coordinador o cambia a Toda la actividad para ver las actualizaciones en segundo plano.",
+  "5d3146962b8aae3a": "No se pudieron marcar los mensajes como leídos",
+  "6fe02f72ebeedc56": "Configurar",
+  "403e285c3f647471": "Marcar todo como leído",
+  "85409ca587990be9": "Abrir tablero",
+  "773fb6a8bc0837e9": "Alertas reanudadas para esta sesión.",
+  "d0999ec5a1f8e596": "Las alertas no urgentes del coordinador se posponen.",
+  "6b9a9361bbf3da0a": "Bandeja de entrada",
+  "a58c017143a743c7": [
+    "Actualmente ejecutándose en el modelo alternativo ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " ",
+    "en lugar de ",
+    {
+      "i": 2,
+      "v": "v"
+    },
+    "."
+  ],
+  "ad67df097e112fc6": ["Hub · ", ["count"]],
+  "0705f59a4d9d61ab": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " decisión pendiente · responde en Bandeja de entrada"],
+        "other": [["count"], " decisiones pendientes · responde en Bandeja de entrada"]
+      }
+    ]
+  ],
+  "738301b39ab9ba3d": "Bandeja de entrada"
 }

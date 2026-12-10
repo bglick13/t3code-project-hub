@@ -1,4 +1,16 @@
-const PROJECT_HUB_TABS: ReadonlySet<string> = new Set(["overview", "board", "memory", "artifacts"]);
+const PROJECT_HUB_TABS: ReadonlySet<string> = new Set([
+  "inbox",
+  "threads",
+  "board",
+  "memory",
+  "artifacts",
+]);
+
+function normalizeProjectHubTab(raw: string | undefined): string | null {
+  const candidate = raw ?? "inbox";
+  const canonical = candidate === "overview" ? "inbox" : candidate;
+  return PROJECT_HUB_TABS.has(canonical) ? canonical : null;
+}
 
 function dataFromNotificationResponse(response: unknown): Record<string, unknown> | null {
   if (typeof response !== "object" || response === null) {
@@ -58,8 +70,8 @@ export function encodeProjectHubDeepLink(input: {
   if (input.environmentId.length === 0 || input.projectId.length === 0) {
     return null;
   }
-  const tab = input.tab ?? "overview";
-  if (!PROJECT_HUB_TABS.has(tab)) {
+  const tab = normalizeProjectHubTab(input.tab);
+  if (tab === null) {
     return null;
   }
   try {
@@ -113,7 +125,7 @@ function normalizeProjectHubDeepLink(value: string): string | null {
     return encodeProjectHubDeepLink({
       environmentId: decodeURIComponent(parts[2] ?? ""),
       projectId: decodeURIComponent(parts[3] ?? ""),
-      tab: parts[4] ?? "overview",
+      tab: parts[4] ?? "inbox",
     });
   } catch {
     return null;
@@ -135,8 +147,8 @@ export function projectHubDeepLinkOnScreen(pathname: string): string | null {
   if (!match?.[1] || !match[2]) {
     return null;
   }
-  const tab = match[3] ?? "overview";
-  if (!PROJECT_HUB_TABS.has(tab)) {
+  const tab = normalizeProjectHubTab(match[3]);
+  if (tab === null) {
     return null;
   }
   return `/project-hub/${match[1]}/${match[2]}/${tab}`;
@@ -164,7 +176,7 @@ export function extractAgentNotificationDeepLink(response: unknown): string | nu
     return encodeProjectHubDeepLink({
       environmentId,
       projectId,
-      tab: typeof data?.tab === "string" ? data.tab : "overview",
+      tab: typeof data?.tab === "string" ? data.tab : "inbox",
     });
   }
 

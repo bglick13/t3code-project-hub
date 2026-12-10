@@ -164,6 +164,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubTimerResume]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxMarkRead]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxMarkAllRead]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxDismiss]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxAnswer]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubDreamTrigger]: AuthOrchestrationOperateScope,

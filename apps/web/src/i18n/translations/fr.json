@@ -24336,7 +24336,6 @@
   "ffe21442a8f30f94": "Failed to wake coordinator",
   "c6b6c27a1255b57e": "Résumé de rattrapage",
   "95f3e66657555b42": "Fermer le résumé de rattrapage",
-  "330d857c13a2ce98": "Project metrics",
   "198746f5066b2754": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "e8cf63e20a4ca639": "Project goal",
   "604b316fe77f1241": ["Updated ", ["when"]],
@@ -24636,7 +24635,6 @@
   "d2ba7eb85d867371": "Mémoire",
   "effc7ac3cd09fe7d": "Artifacts",
   "ba935a122264ca36": "Automatisation",
-  "3ac42a97a191eade": "Vue d’ensemble",
   "5067aae525269552": "in <1m",
   "0d54dc0b70e86b13": ["dans ", ["mins"], " min"],
   "79044454fa24e783": ["il y a ", ["mins"], " min"],
@@ -25730,33 +25728,8 @@
     },
     "."
   ],
-  "dd84fda29fd599d2": "bloquées",
-  "8227a9141cd1fafa": "non lues",
-  "170a848b89be2485": "en revue",
-  "be5b9f5b3b2d943e": "en cours",
-  "c558889665db9534": "prêtes",
-  "2e13898d6da1c22f": "mémoire",
-  "3de992009e1b03db": "artefacts",
-  "c575c6bd0b32e5cc": "boîte de réception en attente",
-  "37f3ed08493bb8a2": "Paramètres du Hub",
-  "10d803caf7a59871": "Nécessite votre attention",
   "53b819d2fa81dd3e": "Objectif du projet",
-  "be2c29bdb6b198a0": [
-    "Alertes : ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "95de7a81c455921f": [
-    "Coordinateur : ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "7c35929553592075": "Paramètres du Hub",
-  "062a596cfb61f53e": "Cadence des notifications, choix de modèles et cycle de vie du Hub.",
   "7c05bfe59c70f2da": [
     "En pause jusqu’à",
     " ",
@@ -25815,5 +25788,12 @@
   "1db3b0c88d4208e3": "Passer à Toute l'activité",
   "cff8aa21aae95994": "Affichage des messages pour vous. Passez à Toute l'activité pour voir les mises à jour en arrière-plan.",
   "aad5a5d9845ece1b": ["Clore ", ["title"]],
-  "a7795d3f8e482c38": ["Rouvrir ", ["title"]]
+  "a7795d3f8e482c38": ["Rouvrir ", ["title"]],
+  "6b9a9361bbf3da0a": "Boîte de réception",
+  "738301b39ab9ba3d": "Boîte de réception",
+  "01e0499110394de2": "Tout marquer comme lu",
+  "78d83393d689e746": "Ouvrir le tableau",
+  "1abdb63867acd126": "Ouvrir l’artefact",
+  "daeb6cea59afc1ab": "Paramètres du Hub",
+  "efe81b69760eaa47": "Objectif du projet, cadence des notifications, remplacements de modèles et cycle de vie du Hub."
 }

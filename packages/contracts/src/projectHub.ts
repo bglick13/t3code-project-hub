@@ -2200,6 +2200,16 @@ export const ProjectHubOutboxActionInput = Schema.Struct({
 });
 export type ProjectHubOutboxActionInput = typeof ProjectHubOutboxActionInput.Type;
 
+export const ProjectHubOutboxMarkAllReadInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubOutboxMarkAllReadInput = typeof ProjectHubOutboxMarkAllReadInput.Type;
+
+export const ProjectHubOutboxMarkAllReadResult = Schema.Struct({
+  markedCount: NonNegativeInt,
+});
+export type ProjectHubOutboxMarkAllReadResult = typeof ProjectHubOutboxMarkAllReadResult.Type;
+
 export const ProjectHubOutboxAnswerInput = Schema.Struct({
   projectId: ProjectId,
   messageId: TrimmedNonEmptyString,

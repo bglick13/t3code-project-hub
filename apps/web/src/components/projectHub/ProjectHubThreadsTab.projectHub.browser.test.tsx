@@ -231,7 +231,7 @@ it("lets users manually settle idle, waiting, and reminder threads and un-settle
         snapshot={makeSnapshot()}
         onSelectThread={onSelectThread}
         onOpenArtifact={vi.fn()}
-        onSwitchToOverview={vi.fn()}
+        onSwitchToAutomation={vi.fn()}
       />
     </div>,
   );
@@ -299,7 +299,7 @@ it("gates Settle and Un-settle on triage permission and environment settlement s
         snapshot={makeSnapshot()}
         onSelectThread={vi.fn()}
         onOpenArtifact={vi.fn()}
-        onSwitchToOverview={vi.fn()}
+        onSwitchToAutomation={vi.fn()}
       />
     </div>,
   );
@@ -325,7 +325,7 @@ it("gates Settle and Un-settle on triage permission and environment settlement s
         snapshot={makeSnapshot()}
         onSelectThread={vi.fn()}
         onOpenArtifact={vi.fn()}
-        onSwitchToOverview={vi.fn()}
+        onSwitchToAutomation={vi.fn()}
       />
     </div>,
   );
@@ -365,7 +365,7 @@ it("disables in-flight row actions and surfaces error toasts when settle or un-s
         snapshot={makeSnapshot()}
         onSelectThread={vi.fn()}
         onOpenArtifact={vi.fn()}
-        onSwitchToOverview={vi.fn()}
+        onSwitchToAutomation={vi.fn()}
       />
     </div>,
   );

@@ -3,6 +3,8 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 
 import { AssetCreateUrlResult, AttachmentCreateUploadUrlResult } from "./assets.ts";
+import { AuthOrchestrationOperateScope } from "./auth.ts";
+import { CLIENT_GUARDED_RPC_SCOPES } from "./clientRpcPermissions.ts";
 import { ORCHESTRATION_V2_WS_METHODS } from "./orchestrationV2.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
 
@@ -78,5 +80,13 @@ describe("WebSocket RPC contracts", () => {
 
     expect(Exit.isSuccess(decode({ ...request, path: null }))).toBe(true);
     expect(Exit.isFailure(decode({ ...request, path: "/repo/.git/hooks" }))).toBe(true);
+  });
+
+  it("registers projectHub.outboxMarkAllRead with operate permission scope", () => {
+    const rpc = WsRpcGroup.requests.get(WS_METHODS.projectHubOutboxMarkAllRead);
+    expect(rpc).toBeDefined();
+    expect(CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectHubOutboxMarkAllRead]).toBe(
+      AuthOrchestrationOperateScope,
+    );
   });
 });

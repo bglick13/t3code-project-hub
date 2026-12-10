@@ -38,7 +38,7 @@ import { ThreadPreviewRoute } from "../threads/thread-preview-route";
 type ProjectHubRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly projectId: string;
-  readonly tab?: ProjectHubMobileTab;
+  readonly tab?: ProjectHubMobileTab | "overview";
   readonly channelId?: string;
   readonly postId?: string;
   readonly taskId?: string;
@@ -86,6 +86,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
   const [waking, setWaking] = useState(false);
   const [boardSearchOpen, setBoardSearchOpen] = useState(false);
   const [boardFilterSheetOpen, setBoardFilterSheetOpen] = useState(false);
+  const [hubSettingsOpen, setHubSettingsOpen] = useState(false);
   const [boardChromeState, setBoardChromeState] = useState<ProjectHubBoardChromeState>({
     active: false,
     hasSearchQuery: false,
@@ -179,16 +180,26 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
           },
         ]
       : []),
-    ...(project !== null
+    ...(isEnabled
       ? [
           {
-            accessibilityLabel: gt`Project settings for ${{ project: projectName }}`,
+            accessibilityLabel: gt`Hub settings`,
             icon: "gearshape" as const,
+            selected: hubSettingsOpen,
             separateBackground: !boardControlsVisible,
-            onPress: handleOpenProjectSettings,
+            onPress: () => setHubSettingsOpen(true),
           },
         ]
-      : []),
+      : project !== null
+        ? [
+            {
+              accessibilityLabel: gt`Project settings for ${{ project: projectName }}`,
+              icon: "gearshape" as const,
+              separateBackground: !boardControlsVisible,
+              onPress: handleOpenProjectSettings,
+            },
+          ]
+        : []),
   ];
 
   const renderEmbeddedThread = (threadId: ThreadId, isVisible: boolean) => (
@@ -263,6 +274,8 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             onBoardSearchOpenChange={setBoardSearchOpen}
             boardFilterSheetOpen={boardFilterSheetOpen}
             onBoardFilterSheetOpenChange={setBoardFilterSheetOpen}
+            hubSettingsOpen={hubSettingsOpen}
+            onHubSettingsOpenChange={setHubSettingsOpen}
             onBoardChromeStateChange={setBoardChromeState}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}

@@ -23926,7 +23926,6 @@
   "ffe21442a8f30f94": "Failed to wake coordinator",
   "c6b6c27a1255b57e": "Catch-Up Brief",
   "95f3e66657555b42": "Dismiss catch-up brief",
-  "330d857c13a2ce98": "Project metrics",
   "198746f5066b2754": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "e8cf63e20a4ca639": "Project goal",
   "604b316fe77f1241": ["Updated ", ["when"]],
@@ -24226,7 +24225,6 @@
   "d2ba7eb85d867371": "Memory",
   "effc7ac3cd09fe7d": "Artifacts",
   "ba935a122264ca36": "Automation",
-  "3ac42a97a191eade": "Overview",
   "5067aae525269552": "in <1m",
   "0d54dc0b70e86b13": ["in ", ["mins"], "m"],
   "79044454fa24e783": [["mins"], "m ago"],
@@ -25321,33 +25319,8 @@
     },
     "."
   ],
-  "dd84fda29fd599d2": "blocked",
-  "8227a9141cd1fafa": "unread",
-  "170a848b89be2485": "in review",
-  "be5b9f5b3b2d943e": "in flight",
-  "c558889665db9534": "ready",
-  "2e13898d6da1c22f": "memory",
-  "3de992009e1b03db": "artifacts",
-  "c575c6bd0b32e5cc": "pending inbox",
-  "37f3ed08493bb8a2": "Hub settings",
-  "10d803caf7a59871": "Needs your attention",
   "53b819d2fa81dd3e": "Project Goal",
-  "be2c29bdb6b198a0": [
-    "Alerts: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "95de7a81c455921f": [
-    "Coordinator: ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
   "7c35929553592075": "Hub Settings",
-  "062a596cfb61f53e": "Notification cadence, model overrides, and project hub lifecycle.",
   "7c05bfe59c70f2da": [
     "Paused until",
     " ",
@@ -25406,5 +25379,12 @@
   "1db3b0c88d4208e3": "Switch to All activity",
   "cff8aa21aae95994": "Showing messages for you. Switch to All activity to see background updates.",
   "aad5a5d9845ece1b": ["Settle ", ["title"]],
-  "a7795d3f8e482c38": ["Un-settle ", ["title"]]
+  "a7795d3f8e482c38": ["Un-settle ", ["title"]],
+  "6b9a9361bbf3da0a": "Inbox",
+  "738301b39ab9ba3d": "Inbox",
+  "01e0499110394de2": "Mark all read",
+  "78d83393d689e746": "Open board",
+  "1abdb63867acd126": "Open artifact",
+  "daeb6cea59afc1ab": "Hub settings",
+  "efe81b69760eaa47": "Project goal, notification cadence, model overrides, and project hub lifecycle."
 }

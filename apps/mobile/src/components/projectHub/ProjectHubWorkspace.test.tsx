@@ -208,6 +208,10 @@ vi.mock("./OutboxQuestion", () => ({
     </div>
   ),
 }));
+vi.mock("./ProjectHubSettingsSheet", () => ({
+  ProjectHubSettingsSheet: ({ open }: { open: boolean }) =>
+    open ? <div data-testid="hub-settings-sheet" /> : null,
+}));
 vi.mock("./ProjectHubOverviewTab", () => ({
   ProjectHubOverviewTab: ({
     scrollsToTop,
@@ -614,9 +618,16 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
       );
     });
 
-    // Overview is active in split mode: Coordinator shows the one-line note instead of duplicating the Outbox card.
+    // Inbox is active in split mode: Coordinator shows the one-line note instead of duplicating the Outbox card.
     expect(container.querySelector('[data-testid="coordinator-outbox-card"]')).toBeNull();
-    expect(container.textContent).toContain("1 decision waiting · answer it on the Overview →");
+    expect(container.textContent).toContain("1 decision waiting · answer in Inbox →");
+    // Inbox tab #1 carries the unread badge in HubUnderlineTabBar.
+    const inboxTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="Inbox (1)"]',
+    );
+    expect(inboxTab).not.toBeNull();
+    expect(inboxTab?.textContent).toContain("Inbox");
+    expect(inboxTab?.textContent).toContain("1");
 
     // Switching Hub to Board restores the full Coordinator Outbox card.
     const boardTab = container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Board"]');
@@ -624,9 +635,9 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
       boardTab!.click();
     });
     expect(container.querySelector('[data-testid="coordinator-outbox-card"]')).not.toBeNull();
-    expect(container.textContent).not.toContain("decision waiting · answer it on the Overview");
+    expect(container.textContent).not.toContain("decision waiting · answer in Inbox");
 
-    // In single mode, compact toggle displays unread count badge "Coordinator · 1".
+    // In single mode, compact toggle displays unread count on Hub and open question count on Coordinator.
     mockedSplitPage = {
       mode: "single",
       contentWidth: 466,
@@ -644,6 +655,7 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
           projectId={PROJECT_ID}
           snapshot={snapshotWithQuestion}
           activeWorkerCount={0}
+          hubSettingsOpen
           renderThreadPane={(threadId, isVisible) => (
             <div
               data-testid="embedded-thread"
@@ -654,7 +666,10 @@ it("suppresses the duplicate Coordinator Outbox card when Overview is visible in
         />,
       );
     });
+    expect(container.querySelector('[data-segment="hub"]')?.textContent).toBe("Hub · 1");
     expect(container.querySelector('[data-segment="thread"]')?.textContent).toBe("Coordinator · 1");
+    // Hub Settings sheet is reachable from any tab (including Board).
+    expect(container.querySelector('[data-testid="hub-settings-sheet"]')).not.toBeNull();
   } finally {
     mockedSplitOrder = "coordinator-left";
     act(() => root.unmount());
@@ -755,8 +770,10 @@ it("opens a worker thread in place from the Threads tab and returns via the Coor
     expect(workerNode).not.toBeNull();
     expect(workerNode?.getAttribute("data-visible")).toBe("true");
 
-    // Leading filled Coordinator back pill includes unread count, unmounts worker, and restores Coordinator.
-    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator · 1"]');
+    // Leading filled Coordinator back pill does not misplace non-question Outbox counts onto Coordinator;
+    // the unread badge lives on Inbox instead.
+    expect(container.querySelector('[role="tab"][aria-label="Inbox (1)"]')).not.toBeNull();
+    const backPill = container.querySelector<HTMLButtonElement>('[aria-label="Coordinator"]');
     expect(backPill).not.toBeNull();
     await act(async () => {
       backPill!.click();
@@ -1011,10 +1028,10 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
     const compactToggle = container
       .querySelector('[data-segment="hub"]')
       ?.closest('[data-testid="segmented-control"]');
-    const overviewTab = container.querySelector('[role="tab"][aria-label="Overview"]');
-    const hubTabsScroll = overviewTab?.closest('[data-rn="scrollview"]');
+    const inboxTab = container.querySelector('[role="tab"][aria-label="Inbox"]');
+    const hubTabsScroll = inboxTab?.closest('[data-rn="scrollview"]');
     expect(compactToggle).not.toBeNull();
-    expect(overviewTab).not.toBeNull();
+    expect(inboxTab).not.toBeNull();
     expect(hubTabsScroll).not.toBeNull();
     // Both the Hub/Coordinator switcher and the underline tab strip share the same immediate parent header row,
     // and the compact Hub/Coordinator toggle reserves explicit non-zero Yoga width for native iOS UISegmentedControl.
@@ -1026,7 +1043,7 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
     ) as Record<string, unknown>;
     expect(typeof toggleWrapperStyle.width).toBe("number");
     expect(toggleWrapperStyle.width as number).toBeGreaterThanOrEqual(196);
-    expect(container.querySelectorAll('[role="tab"][aria-label="Overview"]')).toHaveLength(1);
+    expect(container.querySelectorAll('[role="tab"][aria-label="Inbox"]')).toHaveLength(1);
 
     // Tapping a Board status cell from Overview switches to Board with that status filter applied.
     await act(async () => {

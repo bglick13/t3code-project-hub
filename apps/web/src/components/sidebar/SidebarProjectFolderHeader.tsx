@@ -10,6 +10,7 @@ import { cn } from "~/lib/utils";
 import { contextMenuSourceOf } from "../../contextMenuSource";
 import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
 import { useUiStateStore } from "../../uiStateStore";
+import type { ProjectHubTab } from "../projectHub/projectHubUtils";
 import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Badge } from "../ui/badge";
@@ -48,7 +49,10 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   hubUrgentCount?: number;
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
-  onOpenProjectHub?: (group: SidebarProjectSnapshot) => void;
+  onOpenProjectHub?: (
+    group: SidebarProjectSnapshot,
+    options?: { readonly tab?: ProjectHubTab | undefined },
+  ) => void;
   onContextMenu: (
     group: SidebarProjectSnapshot,
     position: { x: number; y: number },
@@ -150,7 +154,9 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
                 size="icon-xs"
                 variant="ghost-muted"
                 aria-label={gt`Open Project Hub for ${{ project: group.displayName }}`}
-                onClick={() => props.onOpenProjectHub?.(group)}
+                onClick={() =>
+                  props.onOpenProjectHub?.(group, hubUnreadCount > 0 ? { tab: "inbox" } : undefined)
+                }
               />
             }
             label={

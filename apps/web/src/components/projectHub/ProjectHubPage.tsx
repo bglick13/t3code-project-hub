@@ -36,6 +36,7 @@ import {
   OrbitIcon,
   PlusIcon,
   ServerIcon,
+  SettingsIcon,
   TriangleAlertIcon,
   XIcon,
   ZapIcon,
@@ -101,6 +102,7 @@ import { CoordinatorThreadViewToggle } from "./CoordinatorThreadViewToggle";
 import { useCoordinatorThreadViewMode } from "../../hooks/useCoordinatorThreadViewMode";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
+import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
 import {
   isCircuitBreakerActivelyTripped,
@@ -495,17 +497,25 @@ export function ProjectHubSplitWorkspace({
   const catchUpBrief = catchUpState.brief;
   const acknowledgedVisitKeyRef = useRef<string | null>(null);
 
-  const resolvedTab: ProjectHubTab = requestedTab ?? "threads";
+  const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
+  const unreadOutboxCount = outboxCounts.unread;
+  const urgentUnreadCount = outboxCounts.urgentUnread;
+
+  const resolvedTab: ProjectHubTab =
+    requestedTab ?? (unreadOutboxCount > 0 || catchUpBrief !== null ? "inbox" : "threads");
   const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
   const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
   const [activeTab, setActiveTab] = useState<ProjectHubTab>(focusRequest?.tab ?? resolvedTab);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
     WORKSPACE_MIN_WIDTH + COORDINATOR_MIN_WIDTH,
   );
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
-    focusRequest !== null || requestedTab !== undefined ? "workspace" : "coordinator",
+    focusRequest !== null || requestedTab !== undefined || unreadOutboxCount > 0
+      ? "workspace"
+      : "coordinator",
   );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
   const [artifactExpanded, setArtifactExpanded] = useState(false);
@@ -566,7 +576,7 @@ export function ProjectHubSplitWorkspace({
   if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
     setAutoFocusedBriefAt(catchUpBrief.generatedAt);
     if (requestedTab === undefined && focusRequest === null) {
-      setActiveTab("overview");
+      setActiveTab("inbox");
       setInspectedThreadId(null);
       setRequestedBoardStatusFilter(null);
       setMobilePane("workspace");
@@ -626,10 +636,8 @@ export function ProjectHubSplitWorkspace({
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
   const activeWorkerThreadCount = countActiveHubWorkers(projectThreads, { coordinatorThreadId });
 
-  const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
-  const unreadOutboxCount = outboxCounts.unread;
-  const urgentUnreadCount = outboxCounts.urgentUnread;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
+  const showCoordinatorOutbox = !(splitFits && activeTab === "inbox");
   const staleHabitCount = (snapshot.provisionalHabits ?? []).filter(
     (habit) => habit.status === "stale",
   ).length;
@@ -951,11 +959,13 @@ export function ProjectHubSplitWorkspace({
           />
         ) : coordinatorThreadId ? (
           <>
-            <CoordinatorOutboxQuestions
-              environmentId={environmentId}
-              outbox={snapshot.outbox}
-              supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
-            />
+            {showCoordinatorOutbox ? (
+              <CoordinatorOutboxQuestions
+                environmentId={environmentId}
+                outbox={snapshot.outbox}
+                supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+              />
+            ) : null}
             <ProjectHubEmbeddedThread
               key={`${environmentId}:${coordinatorThreadId}`}
               environmentId={environmentId}
@@ -1073,14 +1083,14 @@ export function ProjectHubSplitWorkspace({
                             {pendingInboxCount}
                           </span>
                         ) : null}
-                        {tab.value === "overview" && unreadOutboxCount > 0 ? (
+                        {tab.value === "inbox" && unreadOutboxCount > 0 ? (
                           <Badge
                             variant={urgentUnreadCount > 0 ? "destructive" : "warning"}
                             size="sm"
                           >
                             {unreadOutboxCount}
                           </Badge>
-                        ) : tab.value === "overview" && catchUpBrief !== null ? (
+                        ) : tab.value === "inbox" && catchUpBrief !== null ? (
                           <Badge variant="info" size="sm">
                             <T>Brief</T>
                           </Badge>
@@ -1090,15 +1100,26 @@ export function ProjectHubSplitWorkspace({
                   </ToggleGroup>
                 </div>
 
-                <Button
-                  size="icon-xs"
-                  variant="ghost"
-                  onClick={handleCreateProjectThread}
-                  aria-label={gt`New thread in ${{ project: projectName }}`}
-                  title={gt`New thread in ${{ project: projectName }}`}
-                >
-                  <PlusIcon className="size-4" />
-                </Button>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={() => setSettingsOpen(true)}
+                    aria-label={gt`Hub settings`}
+                    title={gt`Hub settings`}
+                  >
+                    <SettingsIcon className="size-3.5" />
+                  </Button>
+                  <Button
+                    size="icon-xs"
+                    variant="ghost"
+                    onClick={handleCreateProjectThread}
+                    aria-label={gt`New thread in ${{ project: projectName }}`}
+                    title={gt`New thread in ${{ project: projectName }}`}
+                  >
+                    <PlusIcon className="size-4" />
+                  </Button>
+                </div>
               </div>
             ) : null}
 
@@ -1109,7 +1130,7 @@ export function ProjectHubSplitWorkspace({
                 snapshot={snapshot}
                 onSelectThread={handleSelectThread}
                 onOpenArtifact={handleOpenArtifact}
-                onSwitchToOverview={() => selectTab("overview")}
+                onSwitchToAutomation={() => selectTab("automation")}
               />
             ) : activeTab === "board" ? (
               <ProjectHubBoardTab
@@ -1165,11 +1186,23 @@ export function ProjectHubSplitWorkspace({
                 catchUpBrief={catchUpBrief}
                 onDismissCatchUpBrief={handleDismissCatchUpBrief}
                 onNavigateTab={handleNavigateTab}
+                onOpenArtifact={handleOpenArtifact}
+                onOpenSettings={() => setSettingsOpen(true)}
               />
             )}
           </>
         )}
       </ResizablePane>
+
+      <ProjectHubSettingsSheet
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        environmentId={environmentId}
+        projectId={projectId}
+        workspaceRoot={workspaceRoot}
+        snapshot={snapshot}
+        onNavigateTab={handleNavigateTab}
+      />
     </div>
   );
 }

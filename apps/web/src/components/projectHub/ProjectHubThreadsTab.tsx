@@ -327,14 +327,14 @@ export function ProjectHubThreadsTab({
   snapshot,
   onSelectThread,
   onOpenArtifact,
-  onSwitchToOverview,
+  onSwitchToAutomation,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly onSelectThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
-  readonly onSwitchToOverview: () => void;
+  readonly onSwitchToAutomation: () => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -628,7 +628,7 @@ export function ProjectHubThreadsTab({
                 <button
                   key={timer.id}
                   type="button"
-                  onClick={onSwitchToOverview}
+                  onClick={onSwitchToAutomation}
                   className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-2 text-left transition-colors hover:border-border/70 hover:bg-card"
                 >
                   <div className="flex min-w-0 items-start gap-2">

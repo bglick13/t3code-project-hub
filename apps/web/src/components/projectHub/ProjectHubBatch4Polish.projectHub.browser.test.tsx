@@ -517,7 +517,7 @@ it("flattens Threads tab artifact cards into single-surface thumbnails without t
         snapshot={makeSnapshot()}
         onSelectThread={vi.fn()}
         onOpenArtifact={onOpenArtifact}
-        onSwitchToOverview={vi.fn()}
+        onSwitchToAutomation={vi.fn()}
       />
     </div>,
   );
