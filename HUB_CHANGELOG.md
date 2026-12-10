@@ -12,6 +12,24 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261210.36 — 2026-12-10
+
+Full-bleed browser viewer for shared artifacts, mobile worker model pickers for Implementation and Code Review roles, Suggested Rules timestamps across Mobile and Web, and a richer caught-up Inbox pulse.
+
+### New
+
+- **Inbox Caught-up Pulse (Mobile & Web)**: When your unread Inbox hits zero, B3 now replaces the empty void with a compact **All caught up** strip plus two flat hairline sections shown only when non-empty: **In motion** (active or in-review Board tasks and the next upcoming scheduled automation, each one tap away) and **Recently handled** (your last five read/answered Inbox updates with inline expand and a **View all** shortcut).
+- **Worker model pickers on Mobile**: Configure **Implementation Worker** and **Code Review Worker** models (including provider options and Clear) directly inside mobile **Hub settings**, matching Desktop and Web.
+
+### Improved
+
+- **Full-bleed Shared Artifact browser viewer (`/s/<token>`)**: Removed narrow side gutters, artificial vertical height caps, and stacked body headers on shared HTML and image artifacts so the artifact fills the viewport edge-to-edge while keeping the persistent UGC banner, **Artifact details** popover, **Comments**, and **Report abuse** in a single compact top bar.
+- **Suggested Rules timestamps (Mobile & Web)**: Every Suggested Rule in **Memory** now shows when it was suggested (and when reconfirmed, if newer), making it obvious whether a rule is fresh or stale before approving or dismissing it.
+
+### Fixed
+
+- **Closed iPhone Duo Inbox header pills**: Eliminated nested flex-wrapping so the **Unread** and **All** filter chips stay cleanly side-by-side on narrow closed Duo panes.
+
 ## v0.1.15-nightly.20261210.35 — 2026-12-10
 
 Inbox promoted to tab #1 with a pinned Settings gear across Web, Desktop, and Mobile, plus coworker workflow upgrades for Threads, Coordinator noise filtering, Artifact split view, and inline HTML media.
