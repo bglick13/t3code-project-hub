@@ -58,7 +58,10 @@ let mockRouteParams = {
   environmentId: LOCAL_ENV_ID as string,
   projectId: LOCAL_PROJECT_ID as string,
 };
-let mockRouteSearch: { readonly tab?: "threads" | "board" | "artifacts" } = {};
+let mockRouteSearch: {
+  readonly tab?: "inbox" | "threads" | "board" | "memory" | "artifacts" | "automation";
+} = {};
+let mockNavigationKey = "";
 let mockSnapshot: ProjectHubSnapshot | null = null;
 let mockProjectOverride: Project | null | undefined = undefined;
 let mockCanEditProject = true;
@@ -70,7 +73,7 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
   ...(await original()),
   useParams: (() => mockRouteParams) as never,
   useSearch: (() => mockRouteSearch) as never,
-  useLocation: (() => "") as never,
+  useLocation: (() => mockNavigationKey) as never,
   useNavigate: (() => navigateSpy) as never,
   Link: (({
     children,
@@ -1373,4 +1376,107 @@ it("opens Hub directly onto Inbox when unread alerts exist, suppresses duplicate
   await expect
     .element(tabGroup.getByRole("button", { name: /Threads/ }))
     .toHaveAttribute("aria-pressed", "true");
+});
+
+it("defaults back to Threads after clearing unread and navigating away, ignores stale focus requests, and switches from Threads to Inbox when ?tab=inbox is navigated", async () => {
+  await page.viewport(1280, 800);
+  resetCatchUpTestState();
+  mockProjectOverride = undefined;
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = [];
+  mockSummariesByEnv = new Map();
+
+  const now = "2026-12-10T10:00:00.000Z";
+  const baseSnapshot = makeSnapshot(LOCAL_PROJECT_ID, true);
+  const snapshotWithUnread: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    outbox: [
+      {
+        id: "outbox-p2-2-1",
+        projectId: LOCAL_PROJECT_ID,
+        level: "attention",
+        title: "Fresh unread alert",
+        body: "Needs a quick look.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        deliverAfter: null,
+        deliveredAt: now,
+        readAt: null,
+        createdAt: now,
+      },
+    ],
+  };
+  const snapshotNoUnread: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    outbox: [],
+  };
+
+  const registry = AtomRegistry.make();
+
+  // 1. Open Hub with unread via ?tab=inbox (as Sidebar does when unread > 0) -> opens Inbox.
+  mockRouteSearch = { tab: "inbox" };
+  mockNavigationKey = "nav-open-unread";
+  mockSnapshot = snapshotWithUnread;
+  {
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+    const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
+    await expect
+      .element(tabGroup.getByRole("button", { name: /Inbox/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByText("Fresh unread alert")).toBeVisible();
+  }
+
+  // 2. Unread drops to 0 and user navigates away, then opens Hub again without ?tab
+  //    (even if a stale tab="inbox" focus request remained in the atom) -> opens Threads.
+  requestProjectHubTabFocus(registry, {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+    tab: "inbox",
+  });
+  mockRouteSearch = {};
+  mockNavigationKey = "nav-reopen-zero-unread";
+  mockSnapshot = snapshotNoUnread;
+  {
+    await using screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+    const tabGroup = screen.getByRole("group", { name: "Project Hub sections" });
+    await expect
+      .element(tabGroup.getByRole("button", { name: /Threads/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByTestId("threads-tab")).toBeVisible();
+
+    // 3. While already on Threads, a new unread alert arrives and clicking the Hub / unread badge
+    //    navigates to ?tab=inbox -> switches directly to Inbox.
+    mockSnapshot = snapshotWithUnread;
+    mockRouteSearch = { tab: "inbox" };
+    mockNavigationKey = "nav-click-unread-badge";
+    await screen.rerender(
+      <RegistryContext.Provider value={registry}>
+        <ProjectHubPage />
+      </RegistryContext.Provider>,
+    );
+    await expect
+      .element(tabGroup.getByRole("button", { name: /Inbox/ }))
+      .toHaveAttribute("aria-pressed", "true");
+    await expect.element(screen.getByText("Fresh unread alert")).toBeVisible();
+  }
+  mockNavigationKey = "";
+  mockRouteSearch = {};
 });

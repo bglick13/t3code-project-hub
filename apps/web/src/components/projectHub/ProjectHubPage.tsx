@@ -1222,7 +1222,8 @@ export function ProjectHubPage() {
   const matchingFocusRequest =
     focusRequest !== null &&
     focusRequest.environmentId === environmentId &&
-    focusRequest.projectId === projectId
+    focusRequest.projectId === projectId &&
+    focusRequest.tab === search.tab
       ? focusRequest
       : null;
   const project = useProject({ environmentId, projectId });

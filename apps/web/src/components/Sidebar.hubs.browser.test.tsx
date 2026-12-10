@@ -1,3 +1,4 @@
+import { RegistryContext } from "@effect/atom-react";
 import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import {
@@ -8,7 +9,7 @@ import {
   ThreadId,
   type ProjectHubSummary,
 } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
+import { Atom, AtomRegistry } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
@@ -28,6 +29,7 @@ import { useUiStateStore } from "../uiStateStore";
 import {
   projectHubSummariesAcrossAtom,
   projectHubSummariesLoadedAcrossAtom,
+  projectHubTabFocusRequestAtom,
 } from "./projectHub/projectHubUtils";
 import Sidebar from "./Sidebar";
 import { SidebarProvider } from "./ui/sidebar";
@@ -124,12 +126,20 @@ function setup(input: {
   return stack;
 }
 
-const renderSidebar = () =>
-  render(
+const renderSidebar = (registry?: AtomRegistry.AtomRegistry) => {
+  const sidebar = (
     <SidebarProvider>
       <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
-    </SidebarProvider>,
+    </SidebarProvider>
   );
+  return render(
+    registry ? (
+      <RegistryContext.Provider value={registry}>{sidebar}</RegistryContext.Provider>
+    ) : (
+      sidebar
+    ),
+  );
+};
 
 const hubNames = (rows: { elements: () => Element[] }) =>
   rows.elements().map((row) => row.querySelector("span.truncate")?.textContent);
@@ -185,7 +195,8 @@ describe("sidebar Hubs section", () => {
       activeKey: `${local}:t3code`,
       coordinators: [coordinator],
     });
-    await using screen = await renderSidebar();
+    const registry = AtomRegistry.make();
+    await using screen = await renderSidebar(registry);
 
     const rows = screen.getByTestId("sidebar-hub-row");
     expect(rows.elements().map((row) => row.textContent)).toEqual([
@@ -204,6 +215,7 @@ describe("sidebar Hubs section", () => {
       params: { environmentId: local, projectId: "marketing" },
       search: { tab: "inbox" },
     });
+    expect(registry.get(projectHubTabFocusRequestAtom)).toBeNull();
 
     navigate.mockClear();
     await userEvent.click(rows.nth(0));

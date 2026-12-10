@@ -12,10 +12,12 @@ import {
   isProjectHubOutboxFilterTruncated,
   matchesProjectHubOutboxFilter,
   mergePagedOutboxMessages,
+  openOutboxQuestions,
   overlayLocalOutboxUpdates,
   PROJECT_HUB_OUTBOX_PAGE_LIMIT,
   refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
+  type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
@@ -106,6 +108,58 @@ function formatPrLinkLabel(url: string): string {
 
 type OutboxFilter = "unread" | "urgent" | "all";
 
+function updateRetainedDraftMessages(
+  prev: ReadonlyMap<string, ProjectOutboxMessage>,
+  messages: ReadonlyArray<ProjectOutboxMessage>,
+): ReadonlyMap<string, ProjectOutboxMessage> {
+  if (prev.size === 0 || messages.length === 0) return prev;
+  let changed = false;
+  const copy = new Map(prev);
+  for (const message of messages) {
+    const existing = copy.get(message.id);
+    if (existing !== undefined && existing !== message) {
+      copy.set(message.id, message);
+      changed = true;
+    }
+  }
+  return changed ? copy : prev;
+}
+
+function mergeRetainedOpenOutboxQuestions(
+  baseVisibleOutbox: ReadonlyArray<ProjectOutboxMessage>,
+  snapshotOutbox: ReadonlyArray<ProjectOutboxMessage>,
+  retainedDraftMessages: ReadonlyMap<string, ProjectOutboxMessage>,
+  retainedDraftMessageIds: ReadonlySet<string>,
+): ReadonlyArray<ProjectOutboxMessage> {
+  let requiredOutboxPool: ReadonlyArray<ProjectOutboxMessage> = snapshotOutbox;
+  if (retainedDraftMessages.size > 0 && retainedDraftMessageIds.size > 0) {
+    const snapshotIds = new Set(snapshotOutbox.map((item) => item.id));
+    const extras: ProjectOutboxMessage[] = [];
+    for (const id of retainedDraftMessageIds) {
+      if (snapshotIds.has(id)) continue;
+      const retained = retainedDraftMessages.get(id);
+      if (retained !== undefined) extras.push(retained);
+    }
+    if (extras.length > 0) {
+      requiredOutboxPool = [...snapshotOutbox, ...extras];
+    }
+  }
+  const requiredOpenQuestions = openOutboxQuestions(requiredOutboxPool, retainedDraftMessageIds);
+  if (requiredOpenQuestions.length === 0) return baseVisibleOutbox;
+  const byId = new Map<string, ProjectOutboxMessage>();
+  for (const item of baseVisibleOutbox) {
+    byId.set(item.id, item);
+  }
+  let added = false;
+  for (const question of requiredOpenQuestions) {
+    if (!byId.has(question.id)) {
+      byId.set(question.id, question);
+      added = true;
+    }
+  }
+  return added ? [...byId.values()].sort(compareOutboxMessagesDesc) : baseVisibleOutbox;
+}
+
 export function ProjectHubOverviewTab({
   environmentId,
   projectId,
@@ -192,6 +246,49 @@ export function ProjectHubOverviewTab({
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
+  const [customDraftsById, setCustomDraftsById] = useState<
+    ReadonlyMap<string, OutboxCustomReplyDraft>
+  >(() => new Map());
+  const [retainedDraftMessages, setRetainedDraftMessages] = useState<
+    ReadonlyMap<string, ProjectOutboxMessage>
+  >(() => new Map());
+
+  const setCustomDraft = (
+    messageId: string,
+    next: OutboxCustomReplyDraft | undefined,
+    message?: ProjectOutboxMessage,
+  ) => {
+    setCustomDraftsById((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      const copy = new Map(prev);
+      copy.set(messageId, next);
+      return copy;
+    });
+    setRetainedDraftMessages((prev) => {
+      if (next === undefined) {
+        if (!prev.has(messageId)) return prev;
+        const copy = new Map(prev);
+        copy.delete(messageId);
+        return copy;
+      }
+      if (message === undefined) return prev;
+      const copy = new Map(prev);
+      copy.set(messageId, message);
+      return copy;
+    });
+  };
+
+  const retainedDraftMessageIds = new Set<string>();
+  for (const [id, draft] of customDraftsById) {
+    if (draft.open || draft.text.trim().length > 0) {
+      retainedDraftMessageIds.add(id);
+    }
+  }
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
   const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
@@ -411,6 +508,7 @@ export function ProjectHubOverviewTab({
           localUpdates: newerLocalUpdates,
           filter: outboxFilter,
         });
+        setRetainedDraftMessages((prev) => updateRetainedDraftMessages(prev, overlaid.messages));
         setPagedOutbox({
           scopeKey,
           requestKey,
@@ -527,6 +625,7 @@ export function ProjectHubOverviewTab({
           localUpdates: newerLocalUpdates,
           filter: outboxFilter,
         });
+        setRetainedDraftMessages((prev) => updateRetainedDraftMessages(prev, overlaid.messages));
         setPagedOutbox((prev) => {
           if (prev === null || prev.scopeKey !== scopeKey || prev.requestKey !== requestKey) {
             return prev;
@@ -569,8 +668,19 @@ export function ProjectHubOverviewTab({
     snapshot,
   ]);
 
-  const visibleOutbox =
+  const baseVisibleOutbox =
     mergedPagedOutbox !== null ? mergedPagedOutbox.messages : snapshotFilteredOutbox;
+  // Unanswered decisions (even if marked read) and active custom-reply drafts stay visible in
+  // Inbox "unread" view so wide split layout (where CoordinatorOutboxQuestions is hidden) never drops them.
+  const visibleOutbox =
+    outboxFilter === "unread"
+      ? mergeRetainedOpenOutboxQuestions(
+          baseVisibleOutbox,
+          snapshot.outbox,
+          retainedDraftMessages,
+          retainedDraftMessageIds,
+        )
+      : baseVisibleOutbox;
   const outboxNextCursor =
     matchingPagedOutbox !== null && matchingPagedOutbox.messages !== null
       ? matchingPagedOutbox.nextCursor
@@ -715,9 +825,14 @@ export function ProjectHubOverviewTab({
       message: updated,
       seq: outboxMutationSeqRef.current,
     });
+    setRetainedDraftMessages((prev) => updateRetainedDraftMessages(prev, [updated]));
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) return prev;
-      const nextMessages = matchesProjectHubOutboxFilter(updated, outboxFilter)
+      const keepUpdated =
+        matchesProjectHubOutboxFilter(updated, outboxFilter) ||
+        (outboxFilter === "unread" &&
+          openOutboxQuestions([updated], retainedDraftMessageIds).length > 0);
+      const nextMessages = keepUpdated
         ? prev.messages.map((item) => (item.id === updated.id ? updated : item))
         : prev.messages.filter((item) => item.id !== updated.id);
       const removed = nextMessages.length < prev.messages.length ? 1 : 0;
@@ -760,6 +875,7 @@ export function ProjectHubOverviewTab({
       setLoadOlderOutboxError(formatEnvironmentQueryError(result.cause, resolveMessage));
       return;
     }
+    setRetainedDraftMessages((prev) => updateRetainedDraftMessages(prev, result.value.messages));
     setPagedOutbox((prev) => {
       if (prev === null || prev.scopeKey !== targetScopeKey) return prev;
       const byId = new Map<string, ProjectOutboxMessage>();
@@ -803,32 +919,45 @@ export function ProjectHubOverviewTab({
       const readAt = new Date().toISOString();
       outboxMutationSeqRef.current += 1;
       const mutationSeq = outboxMutationSeqRef.current;
+      const updatedItems: ProjectOutboxMessage[] = [];
       for (const item of visibleOutbox) {
         if (item.status === "delivered" && item.level !== "silent") {
+          const updated = { ...item, status: "read" as const, readAt };
           localOutboxUpdatesRef.current.set(item.id, {
-            message: { ...item, status: "read", readAt },
+            message: updated,
             seq: mutationSeq,
           });
+          updatedItems.push(updated);
         }
+      }
+      if (updatedItems.length > 0) {
+        setRetainedDraftMessages((prev) => updateRetainedDraftMessages(prev, updatedItems));
       }
       setPagedOutbox((prev) => {
         if (prev === null || prev.scopeKey !== outboxScopeKey || prev.messages === null) {
           return prev;
         }
         if (outboxFilter === "unread") {
+          const kept = prev.messages
+            .map((item) =>
+              item.status === "delivered" && item.level !== "silent"
+                ? { ...item, status: "read" as const, readAt }
+                : item,
+            )
+            .filter((item) => openOutboxQuestions([item], retainedDraftMessageIds).length > 0);
           return {
             ...prev,
-            messages: [],
+            messages: kept,
             nextCursor: null,
             hasMore: false,
-            totalCount: 0,
+            totalCount: kept.length,
           };
         }
         return {
           ...prev,
           messages: prev.messages.map((item) =>
             item.status === "delivered" && item.level !== "silent"
-              ? { ...item, status: "read", readAt }
+              ? { ...item, status: "read" as const, readAt }
               : item,
           ),
         };
@@ -843,6 +972,7 @@ export function ProjectHubOverviewTab({
     setBusyOutboxId(null);
     if (result._tag === "Success") {
       applyOutboxMessageUpdate(result.value);
+      setCustomDraft(messageId, undefined);
       if (readingOutboxId === messageId) {
         setReadingOutboxId(null);
       }
@@ -1606,6 +1736,10 @@ export function ProjectHubOverviewTab({
                           environmentId={environmentId}
                           message={message}
                           supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                          customReplyDraft={customDraftsById.get(message.id)}
+                          onCustomReplyDraftChange={(next) =>
+                            setCustomDraft(message.id, next, message)
+                          }
                           onAnswered={applyOutboxMessageUpdate}
                         />
                       </div>
@@ -1744,6 +1878,10 @@ export function ProjectHubOverviewTab({
                   environmentId={environmentId}
                   message={readingOutboxMessage}
                   supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                  customReplyDraft={customDraftsById.get(readingOutboxMessage.id)}
+                  onCustomReplyDraftChange={(next) =>
+                    setCustomDraft(readingOutboxMessage.id, next, readingOutboxMessage)
+                  }
                   onAnswered={applyOutboxMessageUpdate}
                 />
               </DialogPanel>

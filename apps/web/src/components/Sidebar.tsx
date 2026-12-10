@@ -12,7 +12,7 @@ import {
 } from "./chat/threadContextDrag";
 import { discardComposerDraft } from "../lib/discardComposerDraft";
 import { requestCustomSnooze } from "./customSnoozeDialogStore";
-import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
@@ -90,7 +90,6 @@ import {
 } from "lucide-react";
 import {
   memo,
-  useContext,
   useEffect,
   useLayoutEffect,
   useReducer,
@@ -334,7 +333,6 @@ import {
   projectHubSummariesAcrossAtom,
   projectHubSummariesLoadedAcrossAtom,
   projectHubSummaryKey,
-  requestProjectHubTabFocus,
   type ProjectHubTab,
 } from "./projectHub/projectHubUtils";
 import { SidebarHubSection, SidebarHubSetupCard } from "./sidebar/SidebarHubSection";
@@ -1420,18 +1418,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           projectHubSummaryKey(projectRef.environmentId, projectRef.projectId),
         )?.enabled === true,
     });
-  const registry = useContext(RegistryContext);
   const openProjectHubRef = useStableCallback(
     (projectRef: ScopedProjectRef, options?: { readonly tab?: ProjectHubTab | undefined }) => {
       if (isMobile) setOpenMobile(false);
       const tab = options?.tab;
-      if (tab !== undefined) {
-        requestProjectHubTabFocus(registry, {
-          environmentId: projectRef.environmentId,
-          projectId: projectRef.projectId,
-          tab,
-        });
-      }
       void router.navigate({
         to: "/project-hub/$environmentId/$projectId",
         params: { environmentId: projectRef.environmentId, projectId: projectRef.projectId },

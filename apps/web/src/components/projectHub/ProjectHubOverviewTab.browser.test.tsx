@@ -1511,3 +1511,180 @@ it("marks all unread Outbox alerts read in one click via projectHubOutboxMarkAll
     }),
   );
 });
+
+it("keeps open unanswered decision questions visible and answerable in Inbox unread view after Mark Read and Mark all read", async () => {
+  markAllOutboxReadSpy.mockClear();
+  updateConfigSpy.mockClear();
+  const base = makeSnapshot(false);
+  const questionOne: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-q-mark-read",
+    projectId: PROJECT_ID,
+    title: "Approve release cut?",
+    body: "Ready to tag tonight's release.",
+    level: "attention",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    options: [
+      { id: "ship", label: "Ship it", recommended: true },
+      { id: "hold", label: "Hold" },
+    ],
+    answer: null,
+    deliverAfter: null,
+    deliveredAt: "2026-12-09T02:10:00.000Z",
+    readAt: null,
+    createdAt: "2026-12-09T02:10:00.000Z",
+  };
+  const questionTwo: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-q-mark-all",
+    projectId: PROJECT_ID,
+    title: "Keep canary enabled?",
+    body: "Canary metrics are flat.",
+    level: "attention",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    options: [
+      { id: "keep", label: "Keep canary" },
+      { id: "stop", label: "Stop canary" },
+    ],
+    answer: null,
+    deliverAfter: null,
+    deliveredAt: "2026-12-09T02:05:00.000Z",
+    readAt: null,
+    createdAt: "2026-12-09T02:05:00.000Z",
+  };
+  const plainAlert: ProjectHubSnapshot["outbox"][number] = {
+    id: "outbox-plain-notice",
+    projectId: PROJECT_ID,
+    title: "Plain release note",
+    body: "FYI build completed.",
+    level: "digest",
+    dedupeKey: null,
+    sourceRunId: null,
+    relatedTaskId: null,
+    relatedArtifactId: null,
+    status: "delivered",
+    answer: null,
+    deliverAfter: null,
+    deliveredAt: "2026-12-09T02:00:00.000Z",
+    readAt: null,
+    createdAt: "2026-12-09T02:00:00.000Z",
+  };
+
+  const makeOutboxSnapshot = (
+    outbox: ProjectHubSnapshot["outbox"],
+    unread: number,
+    read: number,
+  ): ProjectHubSnapshot => ({
+    ...base,
+    outbox,
+    outboxCounts: {
+      total: outbox.length,
+      unread,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: unread,
+      read,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  });
+
+  await using screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([questionOne, questionTwo, plainAlert], 3, 0)}
+      catchUpBrief={null}
+    />,
+  );
+
+  await expect.element(page.getByText("3 unread")).toBeVisible();
+  const q1Row = screen.container.querySelector('[data-outbox-message-id="outbox-q-mark-read"]');
+  expect(q1Row).not.toBeNull();
+
+  // 1. Mark Read on questionOne -> server marks it read; question stays visible (once) and answerable.
+  const q1MarkRead = page.getByRole("button", { name: "Mark Read" }).first();
+  await userEvent.click(q1MarkRead);
+  expect(updateConfigSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ __mockKind: "markOutboxRead" }),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, messageId: "outbox-q-mark-read" },
+    }),
+  );
+
+  const readAt = "2026-12-09T02:15:00.000Z";
+  const questionOneRead = { ...questionOne, status: "read" as const, readAt };
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([questionOneRead, questionTwo, plainAlert], 2, 1)}
+      catchUpBrief={null}
+    />,
+  );
+
+  await expect.element(page.getByText("2 unread")).toBeVisible();
+  await expect.element(page.getByText("Approve release cut?")).toBeVisible();
+  expect(
+    screen.container.querySelectorAll('[data-outbox-message-id="outbox-q-mark-read"]'),
+  ).toHaveLength(1);
+
+  // 2. Mark all read -> unread badge clears and plain alert disappears, but both open questions stay visible.
+  await userEvent.click(page.getByRole("button", { name: "Mark all read" }));
+  expect(markAllOutboxReadSpy).toHaveBeenCalledTimes(1);
+
+  const questionTwoRead = { ...questionTwo, status: "read" as const, readAt };
+  const plainAlertRead = { ...plainAlert, status: "read" as const, readAt };
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([questionOneRead, questionTwoRead, plainAlertRead], 0, 3)}
+      catchUpBrief={null}
+    />,
+  );
+
+  await expect.element(page.getByRole("button", { name: "Mark all read" })).not.toBeInTheDocument();
+  await expect.element(page.getByText("Plain release note")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Approve release cut?")).toBeVisible();
+  await expect.element(page.getByText("Keep canary enabled?")).toBeVisible();
+  expect(
+    screen.container.querySelectorAll('[data-outbox-message-id="outbox-q-mark-read"]'),
+  ).toHaveLength(1);
+  expect(
+    screen.container.querySelectorAll('[data-outbox-message-id="outbox-q-mark-all"]'),
+  ).toHaveLength(1);
+
+  // 3. The retained read question is still answerable, and answering removes it from Unread.
+  await userEvent.click(page.getByRole("button", { name: /Ship it/ }));
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.objectContaining({ __mockKind: "answerOutbox" }),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, messageId: "outbox-q-mark-read", optionId: "ship" },
+    }),
+  );
+
+  const questionOneAnswered = {
+    ...questionOneRead,
+    answer: { optionId: "ship", label: "Ship it", answeredAt: "2026-12-09T02:16:00.000Z" },
+  };
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeOutboxSnapshot([questionOneAnswered, questionTwoRead, plainAlertRead], 0, 3)}
+      catchUpBrief={null}
+    />,
+  );
+
+  await expect.element(page.getByText("Approve release cut?")).not.toBeInTheDocument();
+  await expect.element(page.getByText("Keep canary enabled?")).toBeVisible();
+});
