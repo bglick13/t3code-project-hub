@@ -1,6 +1,8 @@
 import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectHubRequestError,
+  type ProjectBoardTask,
+  type ProjectHubTimer,
   type ProjectId,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
@@ -23,6 +25,10 @@ import {
   overlayLocalOutboxUpdates,
   refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
+  selectInMotionTasks,
+  selectNextScheduledTimer,
+  selectRecentlyHandledOutbox,
+  summarizeOutboxBodyPreview,
 } from "./projectHubOutboxQuestions.ts";
 
 const message = (overrides: Partial<ProjectOutboxMessage>): ProjectOutboxMessage => ({
@@ -474,5 +480,176 @@ describe("outbox exact counts and paged merge helpers", () => {
       },
     });
     expect(sig1).not.toBe(sig2);
+  });
+
+  it("selects in-motion tasks prioritizing in-review then priority and caps at limit", () => {
+    const projectId = "p1" as ProjectId;
+    const baseTask = (overrides: Partial<ProjectBoardTask>): ProjectBoardTask => ({
+      id: "t-default",
+      projectId,
+      channelId: "ch-1",
+      seq: 1,
+      title: "Task",
+      description: "",
+      status: "ready",
+      priority: 10,
+      labels: [],
+      dependsOn: [],
+      claimedByThreadId: null,
+      leaseExpiresAt: null,
+      resultSummary: null,
+      resultArtifactIds: [],
+      linkedPrUrl: null,
+      linkedBranch: null,
+      reviewRound: 0,
+      reviewBonusRounds: 0,
+      createdByThreadId: null,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      completedAt: null,
+      ...overrides,
+    });
+
+    const tasks: ProjectBoardTask[] = [
+      baseTask({ id: "ready-1", seq: 1, status: "ready", priority: 0 }),
+      baseTask({ id: "done-1", seq: 2, status: "completed", priority: 0 }),
+      baseTask({ id: "blocked-1", seq: 3, status: "blocked", priority: 0 }),
+      baseTask({ id: "claimed-low", seq: 4, status: "claimed", priority: 50 }),
+      baseTask({ id: "claimed-high", seq: 5, status: "claimed", priority: 1 }),
+      baseTask({
+        id: "review-low",
+        seq: 6,
+        status: "claimed",
+        priority: 20,
+        review: {
+          deliveryId: "d1",
+          branch: "b1",
+          headSha: "abc",
+          deliveredAt: "2026-12-01T11:00:00.000Z",
+        },
+      }),
+      baseTask({
+        id: "review-high",
+        seq: 7,
+        status: "claimed",
+        priority: 1,
+        review: {
+          deliveryId: "d2",
+          branch: "b2",
+          headSha: "def",
+          deliveredAt: "2026-12-01T12:00:00.000Z",
+        },
+      }),
+      baseTask({ id: "claimed-mid-a", seq: 8, status: "claimed", priority: 10 }),
+      baseTask({ id: "claimed-mid-b", seq: 9, status: "claimed", priority: 10 }),
+    ];
+
+    expect(selectInMotionTasks(tasks).map((t) => t.id)).toEqual([
+      "review-high",
+      "review-low",
+      "claimed-high",
+      "claimed-mid-a",
+      "claimed-mid-b",
+    ]);
+    expect(selectInMotionTasks(tasks, 2).map((t) => t.id)).toEqual(["review-high", "review-low"]);
+  });
+
+  it("selects the soonest enabled scheduled timer with a valid nextFireAt", () => {
+    const projectId = "p1" as ProjectId;
+    const baseTimer = (overrides: Partial<ProjectHubTimer>): ProjectHubTimer => ({
+      id: "timer-default",
+      projectId,
+      kind: "interval",
+      title: "Timer",
+      promptHint: "",
+      schedule: { type: "interval", everyMs: 60_000 },
+      cancelOnEventKey: null,
+      enabled: true,
+      nextFireAt: "2026-12-01T12:00:00.000Z",
+      lastFiredAt: null,
+      createdByThreadId: null,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      ...overrides,
+    });
+
+    const timers: ProjectHubTimer[] = [
+      baseTimer({ id: "disabled-soon", enabled: false, nextFireAt: "2026-12-01T10:05:00.000Z" }),
+      baseTimer({ id: "null-next", enabled: true, nextFireAt: null }),
+      baseTimer({ id: "later", enabled: true, nextFireAt: "2026-12-01T14:00:00.000Z" }),
+      baseTimer({ id: "soonest", enabled: true, nextFireAt: "2026-12-01T11:30:00.000Z" }),
+    ];
+
+    expect(selectNextScheduledTimer(timers)?.id).toBe("soonest");
+    expect(selectNextScheduledTimer([timers[0]!, timers[1]!])).toBeNull();
+  });
+
+  it("selects recently handled read/answered non-silent outbox messages newest first and strips markdown preview", () => {
+    const items: ProjectOutboxMessage[] = [
+      message({ id: "unread", status: "delivered", createdAt: "2026-12-01T15:00:00.000Z" }),
+      message({
+        id: "silent-read",
+        level: "silent",
+        status: "read",
+        readAt: "2026-12-01T14:30:00.000Z",
+      }),
+      message({ id: "dismissed", status: "dismissed", createdAt: "2026-12-01T14:20:00.000Z" }),
+      message({
+        id: "read-unanswered-question",
+        status: "read",
+        readAt: "2026-12-01T14:10:00.000Z",
+        options: [{ id: "a", label: "Yes" }],
+        answer: null,
+      }),
+      message({
+        id: "answered-old-created",
+        status: "read",
+        createdAt: "2026-12-01T08:00:00.000Z",
+        readAt: "2026-12-01T08:05:00.000Z",
+        options: [{ id: "ship", label: "Ship it" }],
+        answer: { optionId: "ship", label: "Ship it", answeredAt: "2026-12-01T14:00:00.000Z" },
+      }),
+      message({
+        id: "read-1",
+        status: "read",
+        createdAt: "2026-12-01T12:00:00.000Z",
+        readAt: "2026-12-01T13:00:00.000Z",
+      }),
+      message({
+        id: "read-2",
+        status: "read",
+        createdAt: "2026-12-01T11:00:00.000Z",
+        readAt: "2026-12-01T12:30:00.000Z",
+      }),
+      message({
+        id: "read-3",
+        status: "read",
+        createdAt: "2026-12-01T10:00:00.000Z",
+        readAt: "2026-12-01T12:00:00.000Z",
+      }),
+      message({
+        id: "read-4",
+        status: "read",
+        createdAt: "2026-12-01T09:00:00.000Z",
+        readAt: "2026-12-01T11:30:00.000Z",
+      }),
+      message({
+        id: "read-5-cutoff",
+        status: "read",
+        createdAt: "2026-12-01T07:00:00.000Z",
+        readAt: "2026-12-01T10:00:00.000Z",
+      }),
+    ];
+
+    expect(selectRecentlyHandledOutbox(items).map((item) => item.id)).toEqual([
+      "answered-old-created",
+      "read-1",
+      "read-2",
+      "read-3",
+      "read-4",
+    ]);
+    expect(
+      summarizeOutboxBodyPreview("\n## **Ship** `v1` [notes](https://example.com)\nSecond"),
+    ).toBe("Ship v1 notes");
   });
 });

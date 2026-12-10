@@ -16329,7 +16329,6 @@
   "e674e3729006eead": "Ukryj",
   "1faab9dedcc174db": "Pokaż",
   "26ea1bc60a71e117": "Czeka na Ciebie",
-  "5d2c42a3e865399f": "Wszystko sprawdzone · 0 nieprzeczytanych",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " w toku · ",
@@ -16581,5 +16580,14 @@
   "b1793074bd491e53": "Nie udało się zaktualizować preferencji modeli workerów",
   "96d9fafdf9f2430a": "Główny model dla sesji i rotacji koordynatora. Pozostaw puste, aby dziedziczyć domyślny model projektu.",
   "d44c5eca3d8f6254": "Resetuj model koordynatora do domyślnego",
-  "bab6afe7e59c5936": "Odziedzicz domyślny"
+  "bab6afe7e59c5936": "Odziedzicz domyślny",
+  "2677495a56fe2bd2": "Wszystko przeczytane",
+  "a782f1e528219a6d": "W toku",
+  "28cf7ae7a17d5dd0": "W przeglądzie",
+  "66bdb8a6e0633ee2": "W trakcie",
+  "f97a543f8318162f": "Ostatnio obsłużone",
+  "178e0f62e7514791": "Zobacz wszystkie",
+  "fbf32036a7486321": ["Otwórz zadanie w przeglądzie: ", ["title"]],
+  "70d8463b5e29aa03": ["Otwórz zadanie w trakcie: ", ["title"]],
+  "7b91da4f4b25fe5c": ["Otwórz zaplanowane automatyzacje: ", ["title"]]
 }

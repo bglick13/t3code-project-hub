@@ -15183,7 +15183,6 @@
   "e674e3729006eead": "Ocultar",
   "1faab9dedcc174db": "Mostrar",
   "26ea1bc60a71e117": "Esperándote",
-  "5d2c42a3e865399f": "Todo al día · 0 sin leer",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " en curso · ",
@@ -15435,5 +15434,14 @@
   "b1793074bd491e53": "No se pudieron actualizar las preferencias de modelos de workers",
   "96d9fafdf9f2430a": "Modelo principal para sesiones y rotaciones del coordinador. Déjalo sin definir para heredar el predeterminado del proyecto.",
   "d44c5eca3d8f6254": "Restablecer el modelo del coordinador al valor predeterminado",
-  "bab6afe7e59c5936": "Heredar predeterminado"
+  "bab6afe7e59c5936": "Heredar predeterminado",
+  "2677495a56fe2bd2": "Todo al día",
+  "a782f1e528219a6d": "En curso",
+  "28cf7ae7a17d5dd0": "En revisión",
+  "66bdb8a6e0633ee2": "En progreso",
+  "f97a543f8318162f": "Atendidos recientemente",
+  "178e0f62e7514791": "Ver todo",
+  "fbf32036a7486321": ["Abrir tarea en revisión: ", ["title"]],
+  "70d8463b5e29aa03": ["Abrir tarea en progreso: ", ["title"]],
+  "7b91da4f4b25fe5c": ["Abrir automatizaciones programadas: ", ["title"]]
 }

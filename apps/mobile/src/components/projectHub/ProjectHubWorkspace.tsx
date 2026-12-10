@@ -475,6 +475,14 @@ export function ProjectHubWorkspace(props: {
     setViewState((prev) => selectHubTab(prev, "board"));
   };
 
+  const handleOpenBoardTask = (taskId: string) => {
+    setBoardState((prev) => ({
+      ...openBoardWithStatusFilter(prev, "all"),
+      focusedTaskId: taskId,
+    }));
+    setViewState((prev) => selectHubTab(prev, "board"));
+  };
+
   const handleCreateCoordinator = async () => {
     if (!canEnable || creatingCoordinator) return;
     setCreatingCoordinator(true);
@@ -772,6 +780,7 @@ export function ProjectHubWorkspace(props: {
           onOpenProjectSettings={props.onOpenProjectSettings}
           onOpenThreads={() => setViewState((prev) => selectHubTab(prev, "threads"))}
           onOpenBoardStatus={handleOpenBoardStatus}
+          onOpenBoardTask={handleOpenBoardTask}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
         />

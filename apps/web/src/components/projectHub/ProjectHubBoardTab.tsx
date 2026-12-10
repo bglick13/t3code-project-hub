@@ -242,6 +242,7 @@ export function ProjectHubBoardTab({
   readonly requestedStatusFilter?:
     | {
         readonly status: TaskStatusFilter;
+        readonly taskId?: string | undefined;
         readonly nonce: number;
       }
     | null
@@ -261,17 +262,25 @@ export function ProjectHubBoardTab({
   );
   const nextStatusFilterNonce = requestedStatusFilter?.nonce ?? 0;
   const [syncedStatusFilterNonce, setSyncedStatusFilterNonce] = useState(nextStatusFilterNonce);
-  if (requestedStatusFilter && syncedStatusFilterNonce !== nextStatusFilterNonce) {
-    setSyncedStatusFilterNonce(nextStatusFilterNonce);
-    setBoardView("tasks");
-    setStatusFilter(requestedStatusFilter.status);
-  }
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedLabels, setSelectedLabels] = useState<ReadonlyArray<string>>([]);
   const [labelPopoverOpen, setLabelPopoverOpen] = useState(false);
   const [labelSearchQuery, setLabelSearchQuery] = useState("");
   const [sortBy, setSortBy] = useState<ProjectBoardTaskSort>("priority");
-  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(
+    requestedStatusFilter?.taskId ?? null,
+  );
+  if (requestedStatusFilter && syncedStatusFilterNonce !== nextStatusFilterNonce) {
+    setSyncedStatusFilterNonce(nextStatusFilterNonce);
+    setBoardView("tasks");
+    setStatusFilter(requestedStatusFilter.status);
+    if (requestedStatusFilter.taskId !== undefined) {
+      setFocusedTaskId(requestedStatusFilter.taskId);
+      setSearchQuery("");
+      setSelectedLabels([]);
+      setSelectedChannelId(null);
+    }
+  }
   const [scopedHistoryRetryNonce, setScopedHistoryRetryNonce] = useState(0);
   const [scopedHistory, setScopedHistory] = useState<{
     readonly scopeKey: string;

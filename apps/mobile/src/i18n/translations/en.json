@@ -14946,7 +14946,6 @@
   "e674e3729006eead": "Hide",
   "1faab9dedcc174db": "Show",
   "26ea1bc60a71e117": "Waiting on you",
-  "5d2c42a3e865399f": "All caught up · 0 unread",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " in flight · ",
@@ -15198,5 +15197,14 @@
   "b1793074bd491e53": "Failed to update worker model preferences",
   "96d9fafdf9f2430a": "Primary model for Coordinator sessions and rotations. Leave unset to inherit the project default.",
   "d44c5eca3d8f6254": "Reset coordinator model to default",
-  "bab6afe7e59c5936": "Inherit default"
+  "bab6afe7e59c5936": "Inherit default",
+  "2677495a56fe2bd2": "All caught up",
+  "a782f1e528219a6d": "In motion",
+  "28cf7ae7a17d5dd0": "In review",
+  "66bdb8a6e0633ee2": "In progress",
+  "f97a543f8318162f": "Recently handled",
+  "178e0f62e7514791": "View all",
+  "fbf32036a7486321": ["Open task in review: ", ["title"]],
+  "70d8463b5e29aa03": ["Open task in progress: ", ["title"]],
+  "7b91da4f4b25fe5c": ["Open scheduled automations: ", ["title"]]
 }

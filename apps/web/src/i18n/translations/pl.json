@@ -26040,7 +26040,6 @@
   ],
   "1118e6cf2c95c8b9": "No outbox notifications yet.",
   "e054b5710c585e5a": "Brak pilnych alertów.",
-  "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",
   "53d2264445816208": "Przeczytaj cały raport",
   "a135af0f1efda8de": "Między projektami",
@@ -27403,5 +27402,11 @@
   "efe81b69760eaa47": "Cel projektu, częstotliwość powiadomień, nadpisania modeli i cykl życia centrum projektu.",
   "c84b2d521532bb3d": "Szczegóły artefaktu",
   "39b06a0460b6edd0": ["Zasugerowano ", ["when"]],
-  "19e34a73a5f58f85": ["Zasugerowano ", ["when"], " · Potwierdzono ", ["confirmed"]]
+  "19e34a73a5f58f85": ["Zasugerowano ", ["when"], " · Potwierdzono ", ["confirmed"]],
+  "2677495a56fe2bd2": "Wszystko przeczytane",
+  "a782f1e528219a6d": "W toku",
+  "28cf7ae7a17d5dd0": "W przeglądzie",
+  "66bdb8a6e0633ee2": "W trakcie",
+  "f97a543f8318162f": "Ostatnio obsłużone",
+  "178e0f62e7514791": "Zobacz wszystkie"
 }

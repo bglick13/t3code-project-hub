@@ -11,12 +11,17 @@ import {
   PROJECT_HUB_OUTBOX_PAGE_LIMIT,
   refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
+  selectInMotionTasks,
+  selectNextScheduledTimer,
+  selectRecentlyHandledOutbox,
+  summarizeOutboxBodyPreview,
   type OutboxCustomReplyDraft,
   type ProjectHubOutboxFilter,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import {
+  boardTaskDisplayStatus,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   type EnvironmentId,
@@ -47,7 +52,7 @@ import { OutboxQuestionChoices } from "./OutboxQuestion";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import { ProjectHubSettingsSheet } from "./ProjectHubSettingsSheet";
 import type { ProjectHubBoardStatusFilter } from "./projectHubLayout";
-import { formatHubTimestamp, outboxLevelTone } from "./projectHubUtils";
+import { formatHubTimestamp, outboxLevelTone, taskStatusDotClassName } from "./projectHubUtils";
 
 const isSafeHttpUrl = (url: string | null | undefined): url is string => {
   if (!url) return false;
@@ -94,6 +99,7 @@ export function ProjectHubOverviewTab(props: {
   readonly onOpenProjectSettings?: (() => void) | undefined;
   readonly onOpenThreads?: (() => void) | undefined;
   readonly onOpenBoardStatus?: ((statusFilter: ProjectHubBoardStatusFilter) => void) | undefined;
+  readonly onOpenBoardTask?: ((taskId: string) => void) | undefined;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
@@ -605,6 +611,22 @@ export function ProjectHubOverviewTab(props: {
     matchingPagedOutbox.requestKey === activeOutboxRequestKey
       ? matchingPagedOutbox.error
       : null;
+  const outboxHistoryLoading =
+    activeOutboxRequestKey !== null &&
+    (matchingPagedOutbox === null || matchingPagedOutbox.requestKey !== activeOutboxRequestKey);
+  const isNarrowInboxHeader =
+    (props.paneWidth !== undefined && props.paneWidth < 380) || props.largeText === true;
+  const showCaughtUpPulse =
+    !showAllOutbox &&
+    visibleOutbox.length === 0 &&
+    !outboxHistoryLoading &&
+    outboxHistoryError === null;
+  const inMotionTasks = showCaughtUpPulse ? selectInMotionTasks(snapshot.tasks) : [];
+  const nextScheduledTimer = showCaughtUpPulse ? selectNextScheduledTimer(snapshot.timers) : null;
+  const recentlyHandledOutbox = showCaughtUpPulse
+    ? selectRecentlyHandledOutbox(snapshot.outbox)
+    : [];
+  const hasInMotionSection = inMotionTasks.length > 0 || nextScheduledTimer !== null;
 
   const openHubSettings = () => {
     if (props.onOpenHubSettings) {
@@ -1064,39 +1086,39 @@ export function ProjectHubOverviewTab(props: {
       ) : null}
 
       <View className="gap-2.5">
-        <View className="flex-row flex-wrap items-center justify-between gap-2 px-1">
-          <View className="min-w-0 shrink flex-row items-center gap-2">
-            <Text
-              textRole="footnote"
-              numberOfLines={1}
-              className="shrink font-t3-semibold text-foreground"
-            >
-              <T context="Project Hub Inbox heading">Inbox</T>
-            </Text>
-            {unreadOutboxCount > 0 ? (
-              <View
-                className={
-                  urgentUnreadCount > 0
-                    ? "shrink-0 rounded-full bg-danger px-2 py-0.5"
-                    : "shrink-0 rounded-full bg-warning px-2 py-0.5"
-                }
+        <View className="gap-2 px-1">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              <Text
+                textRole="footnote"
+                numberOfLines={1}
+                className="font-t3-semibold text-foreground"
               >
-                <Text
-                  textRole="micro"
+                <T context="Project Hub Inbox heading">Inbox</T>
+              </Text>
+              {unreadOutboxCount > 0 ? (
+                <View
                   className={
                     urgentUnreadCount > 0
-                      ? "font-t3-bold text-danger-foreground"
-                      : "font-t3-bold text-warning-foreground"
+                      ? "shrink-0 rounded-full bg-danger px-2 py-0.5"
+                      : "shrink-0 rounded-full bg-warning px-2 py-0.5"
                   }
                 >
-                  {unreadOutboxCount}
-                </Text>
-              </View>
-            ) : null}
-          </View>
-          <View className="max-w-full flex-row flex-wrap items-center justify-end gap-1.5">
-            {unreadOutboxCount > 0 && canMarkAllOutbox ? (
-              <View className="shrink-0">
+                  <Text
+                    textRole="micro"
+                    className={
+                      urgentUnreadCount > 0
+                        ? "font-t3-bold text-danger-foreground"
+                        : "font-t3-bold text-warning-foreground"
+                    }
+                  >
+                    {unreadOutboxCount}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+            <View className="shrink-0 flex-row flex-nowrap items-center gap-1.5">
+              {unreadOutboxCount > 0 && canMarkAllOutbox && !isNarrowInboxHeader ? (
                 <Chip
                   label={gt`Mark all read`}
                   icon="checkmark.circle"
@@ -1104,9 +1126,7 @@ export function ProjectHubOverviewTab(props: {
                   disabled={markingAllRead}
                   onPress={() => void handleMarkAllRead()}
                 />
-              </View>
-            ) : null}
-            <View className="shrink-0 flex-row flex-nowrap items-center gap-1.5">
+              ) : null}
               <Chip
                 label={gt`Unread`}
                 size="small"
@@ -1121,6 +1141,17 @@ export function ProjectHubOverviewTab(props: {
               />
             </View>
           </View>
+          {unreadOutboxCount > 0 && canMarkAllOutbox && isNarrowInboxHeader ? (
+            <View className="flex-row items-center justify-end">
+              <Chip
+                label={gt`Mark all read`}
+                icon="checkmark.circle"
+                size="small"
+                disabled={markingAllRead}
+                onPress={() => void handleMarkAllRead()}
+              />
+            </View>
+          ) : null}
         </View>
 
         {outboxHistoryError !== null ? (
@@ -1138,16 +1169,283 @@ export function ProjectHubOverviewTab(props: {
         ) : null}
 
         {visibleOutbox.length === 0 ? (
-          <View className="flex-row items-center justify-center gap-2 border-t border-border-subtle px-2 py-6">
-            <SymbolView
-              name="checkmark.circle"
-              size={15}
-              tintColorClassName="accent-foreground-muted"
-            />
-            <Text textRole="footnote" className="text-foreground-muted">
-              {showAllOutbox ? <T>No outbox messages yet.</T> : <T>All caught up · 0 unread</T>}
-            </Text>
-          </View>
+          showCaughtUpPulse ? (
+            <View className="gap-4">
+              <View className="flex-row items-center gap-2 border-y border-border-subtle px-1 py-2.5">
+                <SymbolView
+                  name="checkmark.circle"
+                  size={15}
+                  tintColorClassName="accent-foreground-muted"
+                />
+                <Text textRole="footnote" className="text-foreground-muted">
+                  <T>All caught up</T>
+                </Text>
+              </View>
+
+              {hasInMotionSection ? (
+                <View className="gap-1.5">
+                  <Text
+                    textRole="caption"
+                    className="px-1 font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                  >
+                    <T>In motion</T>
+                  </Text>
+                  <View className="border-t border-border-subtle">
+                    {inMotionTasks.map((task) => {
+                      const displayStatus = boardTaskDisplayStatus(task);
+                      const isInReview = displayStatus === "in_review";
+                      const canNavigateBoard =
+                        props.onOpenBoardTask !== undefined ||
+                        props.onOpenBoardStatus !== undefined;
+                      return (
+                        <Pressable
+                          key={task.id}
+                          accessibilityRole="button"
+                          accessibilityLabel={
+                            isInReview
+                              ? gt`Open task in review: ${{ title: task.title }}`
+                              : gt`Open task in progress: ${{ title: task.title }}`
+                          }
+                          disabled={!canNavigateBoard}
+                          onPress={() => {
+                            if (props.onOpenBoardTask) {
+                              props.onOpenBoardTask(task.id);
+                            } else {
+                              props.onOpenBoardStatus?.(isInReview ? "in_review" : "claimed");
+                            }
+                          }}
+                          className="flex-row items-center gap-2 border-b border-border-subtle px-1 py-2.5 active:bg-subtle/50"
+                        >
+                          <View
+                            className={`size-1.5 shrink-0 rounded-full ${taskStatusDotClassName(displayStatus)}`}
+                          />
+                          <Text
+                            textRole="footnote"
+                            numberOfLines={1}
+                            className="min-w-0 flex-1 text-foreground"
+                          >
+                            {task.title}
+                          </Text>
+                          <Text
+                            textRole="caption"
+                            className={
+                              isInReview
+                                ? "shrink-0 font-t3-medium text-warning-foreground"
+                                : "shrink-0 text-foreground-muted"
+                            }
+                          >
+                            {isInReview ? (
+                              <T context="board task status">In review</T>
+                            ) : (
+                              <T context="inbox pulse task status">In progress</T>
+                            )}
+                          </Text>
+                          {canNavigateBoard ? (
+                            <SymbolView
+                              name="chevron.right"
+                              size={11}
+                              tintColorClassName="accent-chevron"
+                            />
+                          ) : null}
+                        </Pressable>
+                      );
+                    })}
+
+                    {nextScheduledTimer !== null ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={gt`Open scheduled automations: ${{ title: nextScheduledTimer.title }}`}
+                        onPress={openHubSettings}
+                        className="flex-row items-center gap-2 border-b border-border-subtle px-1 py-2.5 active:bg-subtle/50"
+                      >
+                        <SymbolView
+                          name="clock"
+                          size={13}
+                          tintColorClassName="accent-foreground-muted"
+                        />
+                        <Text
+                          textRole="footnote"
+                          numberOfLines={1}
+                          className="min-w-0 flex-1 text-foreground"
+                        >
+                          {nextScheduledTimer.title}
+                        </Text>
+                        <Text textRole="caption" className="shrink-0 text-foreground-muted">
+                          {formatHubTimestamp(nextScheduledTimer.nextFireAt, resolveMessage)}
+                        </Text>
+                        <SymbolView
+                          name="chevron.right"
+                          size={11}
+                          tintColorClassName="accent-chevron"
+                        />
+                      </Pressable>
+                    ) : null}
+                  </View>
+                </View>
+              ) : null}
+
+              {recentlyHandledOutbox.length > 0 ? (
+                <View className="gap-1.5">
+                  <View className="flex-row items-center justify-between gap-2 px-1">
+                    <Text
+                      textRole="caption"
+                      className="font-t3-semibold uppercase tracking-wide text-foreground-muted"
+                    >
+                      <T>Recently handled</T>
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      hitSlop={8}
+                      onPress={() => setShowAllOutbox(true)}
+                      className="active:opacity-70"
+                    >
+                      <Text textRole="caption" className="font-t3-medium text-accent">
+                        <T>View all</T>
+                      </Text>
+                    </Pressable>
+                  </View>
+                  <View className="border-t border-border-subtle">
+                    {recentlyHandledOutbox.map((item) => {
+                      const isExpanded = expandedOutboxIds.has(item.id);
+                      const trimmedBody = item.body.trim();
+                      const isLongBody = isLongOutboxBody(trimmedBody);
+                      const bodyPreview =
+                        item.answer == null && trimmedBody.length > 0
+                          ? summarizeOutboxBodyPreview(trimmedBody)
+                          : "";
+                      const handledAt = item.answer?.answeredAt ?? item.readAt ?? item.createdAt;
+                      return (
+                        <View key={item.id} className="border-b border-border-subtle px-1 py-2.5">
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityState={{ expanded: isExpanded }}
+                            accessibilityLabel={item.title}
+                            onPress={() => toggleOutboxExpanded(item.id)}
+                            className="gap-1 active:opacity-70"
+                          >
+                            <View className="flex-row items-center justify-between gap-2">
+                              <Text
+                                textRole="footnote"
+                                numberOfLines={1}
+                                className="min-w-0 flex-1 font-t3-medium text-foreground-secondary"
+                              >
+                                {item.title}
+                              </Text>
+                              <Text textRole="caption" className="shrink-0 text-foreground-muted">
+                                {formatHubTimestamp(handledAt, resolveMessage)}
+                              </Text>
+                            </View>
+                            {!isExpanded && item.answer != null ? (
+                              <View className="flex-row items-center gap-1">
+                                <SymbolView
+                                  name="checkmark"
+                                  size={11}
+                                  tintColorClassName="accent-foreground-muted"
+                                />
+                                <Text
+                                  textRole="caption"
+                                  numberOfLines={1}
+                                  className="min-w-0 flex-1 text-foreground-muted"
+                                >
+                                  {item.answer.label}
+                                </Text>
+                              </View>
+                            ) : !isExpanded && bodyPreview.length > 0 ? (
+                              <Text
+                                textRole="caption"
+                                numberOfLines={1}
+                                className="text-foreground-muted"
+                              >
+                                {bodyPreview}
+                              </Text>
+                            ) : null}
+                          </Pressable>
+
+                          {isExpanded ? (
+                            <View className="mt-2 gap-2">
+                              {trimmedBody.length > 0 ? (
+                                <ProjectHubMarkdown
+                                  environmentId={environmentId}
+                                  markdown={item.body}
+                                  compact
+                                  onOpenThreadLink={props.onOpenThread}
+                                />
+                              ) : null}
+                              <OutboxQuestionChoices
+                                environmentId={environmentId}
+                                message={item}
+                                supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
+                                customReplyDraft={customDraftsById.get(item.id)}
+                                onCustomReplyDraftChange={(next) =>
+                                  setCustomDraft(item.id, next, item)
+                                }
+                                onAnswered={applyOutboxMessageUpdate}
+                              />
+                              {isLongBody ||
+                              item.relatedArtifactId ||
+                              (item.relatedTaskId &&
+                                (props.onOpenBoardTask || props.onOpenBoardStatus)) ? (
+                                <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+                                  {isLongBody ? (
+                                    <Chip
+                                      label={gt`Read full brief`}
+                                      icon="arrow.up.left.and.arrow.down.right"
+                                      size="small"
+                                      onPress={() => setReadingOutboxId(item.id)}
+                                    />
+                                  ) : null}
+                                  {item.relatedArtifactId ? (
+                                    <Chip
+                                      label={gt`Open artifact`}
+                                      icon="cube"
+                                      size="small"
+                                      onPress={() => props.onOpenArtifact(item.relatedArtifactId!)}
+                                    />
+                                  ) : null}
+                                  {item.relatedTaskId &&
+                                  (props.onOpenBoardTask || props.onOpenBoardStatus) ? (
+                                    <Chip
+                                      label={gt`Open board`}
+                                      icon="square.split.2x1"
+                                      size="small"
+                                      onPress={() => {
+                                        if (props.onOpenBoardTask) {
+                                          props.onOpenBoardTask(item.relatedTaskId!);
+                                        } else {
+                                          props.onOpenBoardStatus?.("all");
+                                        }
+                                      }}
+                                    />
+                                  ) : null}
+                                </View>
+                              ) : null}
+                            </View>
+                          ) : null}
+                        </View>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+            </View>
+          ) : outboxHistoryLoading ? (
+            <View className="flex-row items-center gap-2 border-t border-border-subtle px-1 py-3">
+              <Text textRole="footnote" className="text-foreground-muted">
+                <T>Loading…</T>
+              </Text>
+            </View>
+          ) : outboxHistoryError === null ? (
+            <View className="flex-row items-center justify-center gap-2 border-t border-border-subtle px-2 py-6">
+              <SymbolView
+                name="checkmark.circle"
+                size={15}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text textRole="footnote" className="text-foreground-muted">
+                <T>No outbox messages yet.</T>
+              </Text>
+            </View>
+          ) : null
         ) : (
           <View className="border-t border-border-subtle">
             {visibleOutbox.map((item) => {

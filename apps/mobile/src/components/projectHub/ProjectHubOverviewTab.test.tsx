@@ -1429,7 +1429,7 @@ it("focuses the mobile Inbox tab on Outbox alerts with flat hairline rows and co
     expect(text).not.toContain("Project Goal");
     expect(text).not.toContain("Active threads");
 
-    // When all Outbox items are answered/read, Inbox collapses cleanly to "All caught up · 0 unread".
+    // When all Outbox items are answered/read, Inbox collapses cleanly to "All caught up".
     await act(async () => {
       root.render(
         <ProjectHubOverviewTab
@@ -1441,7 +1441,7 @@ it("focuses the mobile Inbox tab on Outbox alerts with flat hairline rows and co
         />,
       );
     });
-    expect(container.textContent).toContain("All caught up · 0 unread");
+    expect(container.textContent).toContain("All caught up");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
@@ -1501,7 +1501,7 @@ it("keeps read-but-unanswered decisions visible in Overview instead of showing A
 
     // Even with 0 unread messages in the default Unread filter, a read-but-unanswered decision stays visible.
     expect(container.textContent).toContain("Read decision still waiting");
-    expect(container.textContent).not.toContain("All caught up · 0 unread");
+    expect(container.textContent).not.toContain("All caught up");
 
     const choicesBefore = container.querySelector<HTMLElement>(
       '[data-testid="outbox-choices"][data-message-id="msg-read-unanswered"]',

@@ -15214,7 +15214,6 @@
   "e674e3729006eead": "Ausblenden",
   "1faab9dedcc174db": "Anzeigen",
   "26ea1bc60a71e117": "Wartet auf dich",
-  "5d2c42a3e865399f": "Alles aktuell · 0 ungelesen",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " in Arbeit · ",
@@ -15466,5 +15465,14 @@
   "b1793074bd491e53": "Worker-Modellpräferenzen konnten nicht aktualisiert werden",
   "96d9fafdf9f2430a": "Primäres Modell für Koordinator-Sitzungen und Rotationen. Leer lassen, um den Projektstandard zu übernehmen.",
   "d44c5eca3d8f6254": "Koordinator-Modell auf Standard zurücksetzen",
-  "bab6afe7e59c5936": "Standard übernehmen"
+  "bab6afe7e59c5936": "Standard übernehmen",
+  "2677495a56fe2bd2": "Alles erledigt",
+  "a782f1e528219a6d": "In Bewegung",
+  "28cf7ae7a17d5dd0": "In Prüfung",
+  "66bdb8a6e0633ee2": "In Arbeit",
+  "f97a543f8318162f": "Kürzlich bearbeitet",
+  "178e0f62e7514791": "Alle anzeigen",
+  "fbf32036a7486321": ["Aufgabe in Prüfung öffnen: ", ["title"]],
+  "70d8463b5e29aa03": ["Aufgabe in Arbeit öffnen: ", ["title"]],
+  "7b91da4f4b25fe5c": ["Geplante Automatisierungen öffnen: ", ["title"]]
 }

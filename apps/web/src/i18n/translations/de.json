@@ -24478,7 +24478,6 @@
   ],
   "1118e6cf2c95c8b9": "No outbox notifications yet.",
   "e054b5710c585e5a": "Keine dringenden Benachrichtigungen.",
-  "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",
   "53d2264445816208": "Vollständigen Bericht lesen",
   "a135af0f1efda8de": "Projektübergreifend",
@@ -25769,5 +25768,11 @@
   "efe81b69760eaa47": "Projektziel, Benachrichtigungsfrequenz, Modell-Überschreibungen und Lebenszyklus des Projekt-Hubs.",
   "c84b2d521532bb3d": "Artefaktdetails",
   "39b06a0460b6edd0": ["Vorgeschlagen ", ["when"]],
-  "19e34a73a5f58f85": ["Vorgeschlagen ", ["when"], " · Bestätigt ", ["confirmed"]]
+  "19e34a73a5f58f85": ["Vorgeschlagen ", ["when"], " · Bestätigt ", ["confirmed"]],
+  "2677495a56fe2bd2": "Alles erledigt",
+  "a782f1e528219a6d": "In Bewegung",
+  "28cf7ae7a17d5dd0": "In Prüfung",
+  "66bdb8a6e0633ee2": "In Arbeit",
+  "f97a543f8318162f": "Kürzlich bearbeitet",
+  "178e0f62e7514791": "Alle anzeigen"
 }

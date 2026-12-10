@@ -15219,7 +15219,6 @@
   "e674e3729006eead": "Masquer",
   "1faab9dedcc174db": "Afficher",
   "26ea1bc60a71e117": "En attente de vous",
-  "5d2c42a3e865399f": "Tout est à jour · 0 non lu",
   "e19ac7b5869c34f8": [
     ["inFlight"],
     " en cours · ",
@@ -15475,5 +15474,14 @@
   "b1793074bd491e53": "Échec de la mise à jour des préférences de modèles des workers",
   "96d9fafdf9f2430a": "Modèle principal pour les sessions et rotations du coordinateur. Laissez vide pour hériter du modèle par défaut du projet.",
   "d44c5eca3d8f6254": "Réinitialiser le modèle du coordinateur par défaut",
-  "bab6afe7e59c5936": "Hériter par défaut"
+  "bab6afe7e59c5936": "Hériter par défaut",
+  "2677495a56fe2bd2": "Tout est à jour",
+  "a782f1e528219a6d": "En cours",
+  "28cf7ae7a17d5dd0": "En revue",
+  "66bdb8a6e0633ee2": "En cours",
+  "f97a543f8318162f": "Traités récemment",
+  "178e0f62e7514791": "Tout voir",
+  "fbf32036a7486321": ["Ouvrir la tâche en revue : ", ["title"]],
+  "70d8463b5e29aa03": ["Ouvrir la tâche en cours : ", ["title"]],
+  "7b91da4f4b25fe5c": ["Ouvrir les automatisations planifiées : ", ["title"]]
 }

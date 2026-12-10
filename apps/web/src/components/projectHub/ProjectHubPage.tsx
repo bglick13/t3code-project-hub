@@ -534,6 +534,7 @@ export function ProjectHubSplitWorkspace({
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
   const [requestedBoardStatusFilter, setRequestedBoardStatusFilter] = useState<{
     readonly status: "all" | ProjectBoardTaskDisplayStatus;
+    readonly taskId?: string | undefined;
     readonly nonce: number;
   } | null>(null);
   const boardStatusFilterNonceRef = useRef(0);
@@ -702,13 +703,20 @@ export function ProjectHubSplitWorkspace({
 
   const handleNavigateTab = (
     nextTab: ProjectHubTab,
-    options?: { readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined },
+    options?: {
+      readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined;
+      readonly boardTaskId?: string | undefined;
+    },
   ) => {
     selectTab(nextTab);
-    if (nextTab === "board" && options?.boardStatus !== undefined) {
+    if (
+      nextTab === "board" &&
+      (options?.boardStatus !== undefined || options?.boardTaskId !== undefined)
+    ) {
       boardStatusFilterNonceRef.current += 1;
       setRequestedBoardStatusFilter({
-        status: options.boardStatus,
+        status: options.boardStatus ?? "all",
+        ...(options.boardTaskId !== undefined ? { taskId: options.boardTaskId } : {}),
         nonce: boardStatusFilterNonceRef.current,
       });
     }

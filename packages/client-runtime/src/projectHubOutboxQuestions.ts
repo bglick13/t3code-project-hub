@@ -1,6 +1,9 @@
 import {
+  boardTaskDisplayStatus,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+  type ProjectBoardTask,
   type ProjectHubSnapshot,
+  type ProjectHubTimer,
   type ProjectOutboxAnswer,
   type ProjectOutboxCounts,
   type ProjectOutboxMessage,
@@ -423,4 +426,105 @@ export async function refreshPagedOutboxWindow<TFailure>(input: {
     totalCount,
     pagesFetched,
   };
+}
+
+const IN_MOTION_TASKS_LIMIT = 5;
+const RECENTLY_HANDLED_OUTBOX_LIMIT = 5;
+
+/** Selects active/claimed and in-review Board tasks for the caught-up Inbox pulse, prioritizing in-review then priority. */
+export function selectInMotionTasks(
+  tasks: ReadonlyArray<ProjectBoardTask>,
+  limit: number = IN_MOTION_TASKS_LIMIT,
+): ReadonlyArray<ProjectBoardTask> {
+  if (limit <= 0) return [];
+  return tasks
+    .filter((task) => {
+      const displayStatus = boardTaskDisplayStatus(task);
+      return displayStatus === "in_review" || displayStatus === "claimed";
+    })
+    .sort((left, right) => {
+      const leftInReview = boardTaskDisplayStatus(left) === "in_review" ? 0 : 1;
+      const rightInReview = boardTaskDisplayStatus(right) === "in_review" ? 0 : 1;
+      if (leftInReview !== rightInReview) return leftInReview - rightInReview;
+      if (left.priority !== right.priority) return left.priority - right.priority;
+      const leftUpdatedMs = parseTimestampMs(left.updatedAt);
+      const rightUpdatedMs = parseTimestampMs(right.updatedAt);
+      if (leftUpdatedMs !== null && rightUpdatedMs !== null && leftUpdatedMs !== rightUpdatedMs) {
+        return rightUpdatedMs - leftUpdatedMs;
+      }
+      return left.seq - right.seq;
+    })
+    .slice(0, limit);
+}
+
+/** Picks the soonest enabled scheduled automation with a valid `nextFireAt` timestamp. */
+export function selectNextScheduledTimer(
+  timers: ReadonlyArray<ProjectHubTimer>,
+): ProjectHubTimer | null {
+  let best: ProjectHubTimer | null = null;
+  let bestMs = Number.POSITIVE_INFINITY;
+  for (const timer of timers) {
+    if (!timer.enabled || !timer.nextFireAt) continue;
+    const ms = parseTimestampMs(timer.nextFireAt);
+    if (ms === null) continue;
+    if (best === null || ms < bestMs || (ms === bestMs && timer.id < best.id)) {
+      best = timer;
+      bestMs = ms;
+    }
+  }
+  return best;
+}
+
+/** Whether an Outbox message belongs in the "Recently handled" list (read or answered, non-silent, not dismissed/suppressed). */
+function isRecentlyHandledOutboxMessage(
+  message: Pick<ProjectOutboxMessage, "level" | "status" | "options" | "answer">,
+): boolean {
+  if (message.level === "silent") return false;
+  if (message.status === "dismissed" || message.status === "suppressed") return false;
+  if (message.answer != null) return true;
+  if (message.status === "read") {
+    return (message.options?.length ?? 0) === 0;
+  }
+  return false;
+}
+
+/** Selects up to `limit` recently read/answered Outbox messages, newest handled first. */
+export function selectRecentlyHandledOutbox(
+  outbox: ReadonlyArray<ProjectOutboxMessage>,
+  limit: number = RECENTLY_HANDLED_OUTBOX_LIMIT,
+): ReadonlyArray<ProjectOutboxMessage> {
+  if (limit <= 0) return [];
+  return outbox
+    .filter((message) => isRecentlyHandledOutboxMessage(message))
+    .sort((left, right) => {
+      const leftHandledMs = parseTimestampMs(
+        left.answer?.answeredAt ?? left.readAt ?? left.createdAt,
+      );
+      const rightHandledMs = parseTimestampMs(
+        right.answer?.answeredAt ?? right.readAt ?? right.createdAt,
+      );
+      if (leftHandledMs !== null && rightHandledMs !== null && leftHandledMs !== rightHandledMs) {
+        return rightHandledMs - leftHandledMs;
+      }
+      return compareOutboxMessagesDesc(left, right);
+    })
+    .slice(0, limit);
+}
+
+/** Extracts a clean single-line plain-text preview from an Outbox markdown body. */
+export function summarizeOutboxBodyPreview(markdown: string): string {
+  for (const rawLine of markdown.split(/\r?\n/)) {
+    const cleaned = rawLine
+      .replace(/^\s{0,3}(?:#{1,6}\s+|[-*+]\s+|\d+\.\s+|>\s+)+/, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/\*\*([^*]+)\*\*/g, "$1")
+      .replace(/__([^_]+)__/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length > 0) {
+      return cleaned;
+    }
+  }
+  return "";
 }

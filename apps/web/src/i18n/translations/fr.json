@@ -24512,7 +24512,6 @@
   ],
   "1118e6cf2c95c8b9": "No outbox notifications yet.",
   "e054b5710c585e5a": "Aucune alerte urgente.",
-  "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",
   "53d2264445816208": "Lire le résumé complet",
   "a135af0f1efda8de": "Inter-projets",
@@ -25798,5 +25797,11 @@
   "efe81b69760eaa47": "Objectif du projet, cadence des notifications, remplacements de modèles et cycle de vie du Hub.",
   "c84b2d521532bb3d": "Détails de l’artefact",
   "39b06a0460b6edd0": ["Suggérée ", ["when"]],
-  "19e34a73a5f58f85": ["Suggérée ", ["when"], " · Confirmée ", ["confirmed"]]
+  "19e34a73a5f58f85": ["Suggérée ", ["when"], " · Confirmée ", ["confirmed"]],
+  "2677495a56fe2bd2": "Tout est à jour",
+  "a782f1e528219a6d": "En cours",
+  "28cf7ae7a17d5dd0": "En revue",
+  "66bdb8a6e0633ee2": "En cours",
+  "f97a543f8318162f": "Traités récemment",
+  "178e0f62e7514791": "Tout voir"
 }

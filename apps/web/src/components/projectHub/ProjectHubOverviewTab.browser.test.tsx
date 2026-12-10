@@ -1688,3 +1688,233 @@ it("keeps open unanswered decision questions visible and answerable in Inbox unr
   await expect.element(page.getByText("Approve release cut?")).not.toBeInTheDocument();
   await expect.element(page.getByText("Keep canary enabled?")).toBeVisible();
 });
+
+it("renders Caught-up Pulse on web when 0 unread, jumps to Board/Automation, expands Recently handled, and hides pulse when idle or unread", async () => {
+  resetProjectHubCatchUpStoreForTests();
+  const onNavigateTab = vi.fn();
+  const base = makeSnapshot(false);
+  const now = "2026-12-09T10:00:00.000Z";
+
+  const pulseSnapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        id: "task-web-review",
+        projectId: PROJECT_ID,
+        channelId: "ch-1",
+        seq: 41,
+        title: "Verify web Caught-up Pulse",
+        description: "",
+        status: "claimed",
+        priority: 1,
+        labels: [],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: "t239-inbox-caught-up-pulse",
+        reviewRound: 1,
+        reviewBonusRounds: 0,
+        review: {
+          deliveryId: "del-web-1",
+          branch: "t239-inbox-caught-up-pulse",
+          headSha: "deadbeef",
+          deliveredAt: now,
+        },
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+      {
+        id: "task-web-claimed",
+        projectId: PROJECT_ID,
+        channelId: "ch-1",
+        seq: 42,
+        title: "Refine mobile header pills",
+        description: "",
+        status: "claimed",
+        priority: 5,
+        labels: [],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        reviewRound: 0,
+        reviewBonusRounds: 0,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+    timers: [
+      {
+        id: "timer-web-next",
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Morning release digest",
+        promptHint: "Digest updates",
+        schedule: { type: "fixed_time", timeOfDay: "08:00" },
+        cancelOnEventKey: null,
+        enabled: true,
+        nextFireAt: "2026-12-10T08:00:00.000Z",
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    outbox: Array.from({ length: 6 }, (_, index) => ({
+      id: `web-read-${index + 1}`,
+      projectId: PROJECT_ID,
+      level: "digest" as const,
+      title: `Handled web note ${index + 1}`,
+      body: `Full body details for web note ${index + 1}`,
+      dedupeKey: null,
+      sourceRunId: null,
+      relatedTaskId: null,
+      relatedArtifactId: null,
+      status: "read" as const,
+      answer:
+        index === 0
+          ? { optionId: "approve", label: "Approved", answeredAt: "2026-12-09T12:00:00.000Z" }
+          : null,
+      createdAt: `2026-12-09T0${index}:00:00.000Z`,
+      deliveredAt: `2026-12-09T0${index}:00:00.000Z`,
+      readAt: `2026-12-09T1${index < 5 ? index : 0}:00:00.000Z`,
+    })),
+    outboxCounts: {
+      total: 6,
+      unread: 0,
+      urgentUnread: 0,
+      pending: 0,
+      delivered: 0,
+      read: 6,
+      dismissed: 0,
+      suppressed: 0,
+    },
+  };
+
+  await using screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={pulseSnapshot}
+      catchUpBrief={null}
+      onNavigateTab={onNavigateTab}
+    />,
+  );
+
+  // 1. Pulse renders compact strip, In motion tasks + timer, and up to 5 Recently handled rows.
+  await expect.element(page.getByText("All caught up")).toBeVisible();
+  await expect.element(page.getByText("In motion")).toBeVisible();
+  await expect.element(page.getByText("Verify web Caught-up Pulse")).toBeVisible();
+  await expect.element(page.getByText("Refine mobile header pills")).toBeVisible();
+  await expect.element(page.getByText("Morning release digest")).toBeVisible();
+  await expect.element(page.getByText("Recently handled")).toBeVisible();
+  await expect.element(page.getByText("Approved")).toBeVisible();
+  expect(screen.container.querySelectorAll("[data-inbox-pulse-handled-id]")).toHaveLength(5);
+  expect(screen.container.textContent).not.toContain("Handled web note 6");
+
+  // 2. Clicking task row jumps to Board with that task focused; clicking timer jumps to Automation.
+  await userEvent.click(page.getByRole("button", { name: /Verify web Caught-up Pulse/ }));
+  expect(onNavigateTab).toHaveBeenCalledWith("board", {
+    boardStatus: "all",
+    boardTaskId: "task-web-review",
+  });
+
+  await userEvent.click(page.getByRole("button", { name: /Morning release digest/ }));
+  expect(onNavigateTab).toHaveBeenCalledWith("automation");
+
+  // 3. Clicking a Recently handled row expands its markdown body inline.
+  const handledButton = page.getByRole("button", { name: /Handled web note 2/ });
+  await userEvent.click(handledButton);
+  await expect.element(page.getByText("Full body details for web note 2")).toBeVisible();
+
+  // 4. Clicking View all switches filter to "all" showing all 6 rows.
+  await userEvent.click(page.getByRole("button", { name: "View all" }));
+  await expect.element(page.getByText("Handled web note 6")).toBeVisible();
+  expect(screen.container.querySelector("[data-inbox-caught-up-pulse]")).toBeNull();
+
+  // Switch back to Unread and rerender completely idle Hub -> omits empty sections.
+  await userEvent.click(page.getByRole("button", { name: "Unread" }));
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={{
+        ...base,
+        tasks: [],
+        timers: [],
+        outbox: [],
+        outboxCounts: {
+          total: 0,
+          unread: 0,
+          urgentUnread: 0,
+          pending: 0,
+          delivered: 0,
+          read: 0,
+          dismissed: 0,
+          suppressed: 0,
+        },
+      }}
+      catchUpBrief={null}
+      onNavigateTab={onNavigateTab}
+    />,
+  );
+  await expect.element(page.getByText("All caught up")).toBeVisible();
+  expect(screen.container.querySelector('[data-inbox-pulse-section="in-motion"]')).toBeNull();
+  expect(
+    screen.container.querySelector('[data-inbox-pulse-section="recently-handled"]'),
+  ).toBeNull();
+
+  // 5. When an unread message arrives, normal unread feed renders and Caught-up Pulse hides.
+  await screen.rerender(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={{
+        ...pulseSnapshot,
+        outbox: [
+          {
+            id: "web-unread-1",
+            projectId: PROJECT_ID,
+            level: "attention",
+            title: "Fresh unread alert",
+            body: "Action required.",
+            dedupeKey: null,
+            sourceRunId: null,
+            relatedTaskId: null,
+            relatedArtifactId: null,
+            status: "delivered",
+            answer: null,
+            createdAt: "2026-12-09T14:00:00.000Z",
+            deliveredAt: "2026-12-09T14:00:00.000Z",
+            readAt: null,
+          },
+          ...pulseSnapshot.outbox,
+        ],
+        outboxCounts: {
+          total: 7,
+          unread: 1,
+          urgentUnread: 0,
+          pending: 0,
+          delivered: 1,
+          read: 6,
+          dismissed: 0,
+          suppressed: 0,
+        },
+      }}
+      catchUpBrief={null}
+      onNavigateTab={onNavigateTab}
+    />,
+  );
+  await expect.element(page.getByText("Fresh unread alert")).toBeVisible();
+  expect(screen.container.querySelector("[data-inbox-caught-up-pulse]")).toBeNull();
+});

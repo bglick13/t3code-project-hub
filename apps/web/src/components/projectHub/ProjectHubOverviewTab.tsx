@@ -17,10 +17,15 @@ import {
   PROJECT_HUB_OUTBOX_PAGE_LIMIT,
   refreshPagedOutboxWindow,
   resolveProjectHubOutboxCounts,
+  selectInMotionTasks,
+  selectNextScheduledTimer,
+  selectRecentlyHandledOutbox,
+  summarizeOutboxBodyPreview,
   type OutboxCustomReplyDraft,
 } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  boardTaskDisplayStatus,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   type EnvironmentId,
@@ -42,6 +47,7 @@ import {
   CheckCircle2Icon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   ChevronUpIcon,
   ClockIcon,
   ExternalLinkIcon,
@@ -180,7 +186,10 @@ export function ProjectHubOverviewTab({
   readonly onNavigateTab?:
     | ((
         tab: ProjectHubTab,
-        options?: { readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined },
+        options?: {
+          readonly boardStatus?: "all" | ProjectBoardTaskDisplayStatus | undefined;
+          readonly boardTaskId?: string | undefined;
+        },
       ) => void)
     | undefined;
   readonly onOpenArtifact?: ((artifactId: string) => void) | undefined;
@@ -717,6 +726,20 @@ export function ProjectHubOverviewTab({
     matchingPagedOutbox.requestKey === activeOutboxRequestKey
       ? matchingPagedOutbox.error
       : null;
+  const outboxHistoryLoading =
+    activeOutboxRequestKey !== null &&
+    (matchingPagedOutbox === null || matchingPagedOutbox.requestKey !== activeOutboxRequestKey);
+  const showCaughtUpPulse =
+    outboxFilter === "unread" &&
+    visibleOutbox.length === 0 &&
+    !outboxHistoryLoading &&
+    outboxHistoryError === null;
+  const inMotionTasks = showCaughtUpPulse ? selectInMotionTasks(snapshot.tasks) : [];
+  const nextScheduledTimer = showCaughtUpPulse ? selectNextScheduledTimer(snapshot.timers) : null;
+  const recentlyHandledOutbox = showCaughtUpPulse
+    ? selectRecentlyHandledOutbox(snapshot.outbox)
+    : [];
+  const hasInMotionSection = inMotionTasks.length > 0 || nextScheduledTimer !== null;
 
   const openSettings = () => {
     if (onOpenSettings) {
@@ -1588,15 +1611,235 @@ export function ProjectHubOverviewTab({
           ) : null}
 
           {visibleOutbox.length === 0 ? (
-            <p className="border-t border-border py-6 text-center text-xs text-muted-foreground">
-              {outboxFilter === "all" ? (
-                <T>No outbox notifications yet.</T>
-              ) : outboxFilter === "urgent" ? (
-                <T>No urgent alerts.</T>
-              ) : (
-                <T>All caught up. No unread alerts.</T>
-              )}
-            </p>
+            showCaughtUpPulse ? (
+              <div data-inbox-caught-up-pulse="" className="flex flex-col gap-5">
+                <div className="flex items-center gap-2 border-y border-border/70 py-2.5 text-xs text-muted-foreground">
+                  <CheckCircle2Icon className="size-3.5 shrink-0 text-muted-foreground" />
+                  <span>
+                    <T>All caught up</T>
+                  </span>
+                </div>
+
+                {hasInMotionSection ? (
+                  <div data-inbox-pulse-section="in-motion" className="flex flex-col gap-1.5">
+                    <h3 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                      <T>In motion</T>
+                    </h3>
+                    <div className="divide-y divide-border/70 border-y border-border/70">
+                      {inMotionTasks.map((task) => {
+                        const displayStatus = boardTaskDisplayStatus(task);
+                        const isInReview = displayStatus === "in_review";
+                        return (
+                          <button
+                            key={task.id}
+                            type="button"
+                            data-inbox-pulse-task-id={task.id}
+                            disabled={onNavigateTab === undefined}
+                            onClick={() =>
+                              onNavigateTab?.("board", {
+                                boardStatus: "all",
+                                boardTaskId: task.id,
+                              })
+                            }
+                            className="flex w-full items-center gap-2.5 py-2.5 text-left transition-colors hover:bg-accent/40 disabled:cursor-default disabled:hover:bg-transparent"
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 shrink-0 rounded-full bg-warning-foreground/80"
+                            />
+                            <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                              {task.title}
+                            </span>
+                            <span
+                              className={cn(
+                                "shrink-0 text-xs",
+                                isInReview
+                                  ? "font-medium text-warning-foreground"
+                                  : "text-muted-foreground",
+                              )}
+                            >
+                              {isInReview ? (
+                                <T context="board task status">In review</T>
+                              ) : (
+                                <T context="inbox pulse task status">In progress</T>
+                              )}
+                            </span>
+                            {onNavigateTab ? (
+                              <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+
+                      {nextScheduledTimer !== null ? (
+                        <button
+                          type="button"
+                          data-inbox-pulse-timer-id={nextScheduledTimer.id}
+                          disabled={onNavigateTab === undefined}
+                          onClick={() => onNavigateTab?.("automation")}
+                          className="flex w-full items-center gap-2.5 py-2.5 text-left transition-colors hover:bg-accent/40 disabled:cursor-default disabled:hover:bg-transparent"
+                        >
+                          <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+                            {nextScheduledTimer.title}
+                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                            {formatHubTimestamp(nextScheduledTimer.nextFireAt, resolveMessage)}
+                          </span>
+                          {onNavigateTab ? (
+                            <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground/70" />
+                          ) : null}
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {recentlyHandledOutbox.length > 0 ? (
+                  <div
+                    data-inbox-pulse-section="recently-handled"
+                    className="flex flex-col gap-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-2xs font-semibold uppercase tracking-wide text-muted-foreground">
+                        <T>Recently handled</T>
+                      </h3>
+                      <Button size="xs" variant="ghost" onClick={() => setOutboxFilter("all")}>
+                        <T>View all</T>
+                      </Button>
+                    </div>
+                    <div className="divide-y divide-border/70 border-y border-border/70">
+                      {recentlyHandledOutbox.map((message) => {
+                        const isExpanded = expandedOutboxIds.has(message.id);
+                        const trimmedBody = message.body.trim();
+                        const isLongBody = isLongOutboxBody(trimmedBody);
+                        const bodyPreview =
+                          message.answer == null && trimmedBody.length > 0
+                            ? summarizeOutboxBodyPreview(trimmedBody)
+                            : "";
+                        const handledAt =
+                          message.answer?.answeredAt ?? message.readAt ?? message.createdAt;
+                        return (
+                          <div
+                            key={message.id}
+                            data-inbox-pulse-handled-id={message.id}
+                            className="flex flex-col py-2.5"
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleOutboxExpanded(message.id)}
+                              className="flex w-full flex-col gap-0.5 text-left transition-colors hover:opacity-80"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
+                                  {message.title}
+                                </span>
+                                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                                  {formatHubTimestamp(handledAt, resolveMessage)}
+                                </span>
+                              </div>
+                              {!isExpanded && message.answer != null ? (
+                                <span className="inline-flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground/80">
+                                  <CheckIcon className="size-3 shrink-0" />
+                                  <span className="truncate">{message.answer.label}</span>
+                                </span>
+                              ) : !isExpanded && bodyPreview.length > 0 ? (
+                                <span className="truncate text-xs text-muted-foreground/80">
+                                  {bodyPreview}
+                                </span>
+                              ) : null}
+                            </button>
+
+                            {isExpanded ? (
+                              <div className="mt-2.5 flex min-w-0 flex-col gap-2">
+                                {trimmedBody.length > 0 ? (
+                                  <div className="min-w-0 overflow-hidden">
+                                    <ChatMarkdown
+                                      text={message.body}
+                                      cwd={workspaceRoot}
+                                      environmentId={environmentId}
+                                      lineBreaks
+                                      headingLevelOffset={3}
+                                      className={OUTBOX_MARKDOWN_COMPACT_CLASS}
+                                    />
+                                  </div>
+                                ) : null}
+                                <OutboxQuestionChoices
+                                  environmentId={environmentId}
+                                  message={message}
+                                  supportsCustomAnswer={
+                                    snapshot.supportsOutboxCustomAnswer === true
+                                  }
+                                  customReplyDraft={customDraftsById.get(message.id)}
+                                  onCustomReplyDraftChange={(next) =>
+                                    setCustomDraft(message.id, next, message)
+                                  }
+                                  onAnswered={applyOutboxMessageUpdate}
+                                />
+                                {isLongBody ||
+                                (message.relatedArtifactId && onOpenArtifact) ||
+                                (message.relatedTaskId && onNavigateTab) ? (
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isLongBody ? (
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() => setReadingOutboxId(message.id)}
+                                      >
+                                        <Maximize2Icon />
+                                        <T>Read full brief</T>
+                                      </Button>
+                                    ) : null}
+                                    {message.relatedTaskId && onNavigateTab ? (
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() =>
+                                          onNavigateTab("board", {
+                                            boardStatus: "all",
+                                            boardTaskId: message.relatedTaskId!,
+                                          })
+                                        }
+                                      >
+                                        <KanbanIcon />
+                                        <T>Open board</T>
+                                      </Button>
+                                    ) : null}
+                                    {message.relatedArtifactId && onOpenArtifact ? (
+                                      <Button
+                                        size="xs"
+                                        variant="ghost"
+                                        onClick={() => onOpenArtifact(message.relatedArtifactId!)}
+                                      >
+                                        <FileCode2Icon />
+                                        <T>Open artifact</T>
+                                      </Button>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : outboxHistoryLoading ? (
+              <p className="border-t border-border py-3 text-xs text-muted-foreground">
+                <T>Loading…</T>
+              </p>
+            ) : outboxHistoryError === null ? (
+              <p className="border-t border-border py-6 text-center text-xs text-muted-foreground">
+                {outboxFilter === "all" ? (
+                  <T>No outbox notifications yet.</T>
+                ) : (
+                  <T>No urgent alerts.</T>
+                )}
+              </p>
+            ) : null
           ) : (
             <div className="flex flex-col border-t border-border">
               <div className="divide-y divide-border/70">

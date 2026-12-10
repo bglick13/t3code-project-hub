@@ -42,13 +42,21 @@ vi.mock("react-native", () => {
     onPress,
     disabled,
     accessibilityLabel,
+    accessibilityState,
   }: {
     children?: ReactNode;
     onPress?: () => void;
     disabled?: boolean;
     accessibilityLabel?: string;
+    accessibilityState?: { readonly expanded?: boolean };
   }) => (
-    <button type="button" disabled={disabled} aria-label={accessibilityLabel} onClick={onPress}>
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      onClick={onPress}
+    >
       {children}
     </button>
   );
@@ -736,6 +744,303 @@ it("picks, tunes options for, clears, and permission-gates Implementation and Co
   } finally {
     mockSettingsState.canUpdateConfig = true;
     mockSettingsState.serverConfig = null;
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders mobile Caught-up Pulse sections when 0 unread, navigates to Board/Settings, expands Recently handled, and switches to All", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onOpenBoardTask = vi.fn();
+  const onOpenHubSettings = vi.fn();
+  const now = "2026-12-09T10:00:00.000Z";
+  const base = makeSnapshot();
+
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        id: "task-review",
+        projectId: PROJECT_ID,
+        channelId: "ch-1",
+        seq: 11,
+        title: "Review release notes",
+        description: "",
+        status: "claimed",
+        priority: 1,
+        labels: [],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: "feat/release-notes",
+        reviewRound: 1,
+        reviewBonusRounds: 0,
+        review: {
+          deliveryId: "del-1",
+          branch: "feat/release-notes",
+          headSha: "abc123",
+          deliveredAt: now,
+        },
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+      {
+        id: "task-claimed",
+        projectId: PROJECT_ID,
+        channelId: "ch-1",
+        seq: 12,
+        title: "Polish iOS header",
+        description: "",
+        status: "claimed",
+        priority: 5,
+        labels: [],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        reviewRound: 0,
+        reviewBonusRounds: 0,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+      {
+        id: "task-ready",
+        projectId: PROJECT_ID,
+        channelId: "ch-1",
+        seq: 13,
+        title: "Queued backlog item",
+        description: "",
+        status: "ready",
+        priority: 1,
+        labels: [],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        reviewRound: 0,
+        reviewBonusRounds: 0,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+    timers: [
+      {
+        id: "timer-next",
+        projectId: PROJECT_ID,
+        kind: "fixed_time",
+        title: "Nightly digest check",
+        promptHint: "Summarize daily changes",
+        schedule: { type: "fixed_time", timeOfDay: "09:00" },
+        cancelOnEventKey: null,
+        enabled: true,
+        nextFireAt: "2026-12-10T09:00:00.000Z",
+        lastFiredAt: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    outbox: Array.from({ length: 6 }, (_, index) => ({
+      id: `read-${index + 1}`,
+      projectId: PROJECT_ID,
+      level: "digest" as const,
+      title: `Handled alert ${index + 1}`,
+      body: `Detailed body for alert ${index + 1}`,
+      dedupeKey: null,
+      sourceRunId: null,
+      relatedTaskId: null,
+      relatedArtifactId: null,
+      status: "read" as const,
+      answer:
+        index === 0
+          ? { optionId: "yes", label: "Ship it", answeredAt: "2026-12-09T12:00:00.000Z" }
+          : null,
+      createdAt: `2026-12-09T0${index}:00:00.000Z`,
+      deliveredAt: `2026-12-09T0${index}:00:00.000Z`,
+      readAt: `2026-12-09T1${index < 5 ? index : 0}:00:00.000Z`,
+    })),
+  };
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshot}
+          onOpenBoardTask={onOpenBoardTask}
+          onOpenHubSettings={onOpenHubSettings}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const text = container.textContent ?? "";
+    expect(text).toContain("All caught up");
+    expect(text).toContain("In motion");
+    expect(text).toContain("Review release notes");
+    expect(text).toContain("Polish iOS header");
+    expect(text).not.toContain("Queued backlog item");
+    expect(text).toContain("Nightly digest check");
+    expect(text).toContain("Recently handled");
+    expect(text).toContain("Ship it");
+    // Capped at 5 recently handled rows (oldest 6th read item omitted until View all).
+    expect(text).toContain("Handled alert 1");
+    expect(text).toContain("Handled alert 5");
+    expect(text).not.toContain("Handled alert 6");
+
+    // 1-tap jumps to Board task & Hub Settings (automations).
+    const reviewTaskBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open task in review: Review release notes"]',
+    );
+    expect(reviewTaskBtn).not.toBeNull();
+    await act(async () => {
+      reviewTaskBtn!.click();
+    });
+    expect(onOpenBoardTask).toHaveBeenCalledWith("task-review");
+
+    const timerBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Open scheduled automations: Nightly digest check"]',
+    );
+    expect(timerBtn).not.toBeNull();
+    await act(async () => {
+      timerBtn!.click();
+    });
+    expect(onOpenHubSettings).toHaveBeenCalledTimes(1);
+
+    // Tapping a Recently handled row expands its markdown body inline cleanly.
+    const handledRowBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Handled alert 2"]',
+    );
+    expect(handledRowBtn?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+      handledRowBtn!.click();
+    });
+    expect(handledRowBtn?.getAttribute("aria-expanded")).toBe("true");
+    expect(container.textContent).toContain("Detailed body for alert 2");
+
+    // View all switches filter to All, revealing all 6 items and hiding the caught-up pulse.
+    const viewAllBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "View all",
+    );
+    expect(viewAllBtn).toBeDefined();
+    await act(async () => {
+      viewAllBtn!.click();
+    });
+    expect(container.textContent).not.toContain("In motion");
+    expect(container.textContent).toContain("Handled alert 6");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("omits empty pulse sections when idle, hides pulse when unread exists, and keeps mobile Unread/All header pills non-wrapping", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const idleSnapshot = makeSnapshot();
+
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    // 1. Completely idle Hub shows only compact All caught up (no empty sections).
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          paneWidth={300}
+          snapshot={idleSnapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("All caught up");
+    expect(container.textContent).not.toContain("In motion");
+    expect(container.textContent).not.toContain("Recently handled");
+
+    // Verify Unread and All share a non-wrapping shrink-0 row with no nested flex-wrap ancestors.
+    const unreadBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Unread",
+    )!;
+    const allBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "All",
+    )!;
+    expect(unreadBtn.parentElement).toBe(allBtn.parentElement);
+    const pillsRowClass = unreadBtn.parentElement?.getAttribute("data-class") ?? "";
+    expect(pillsRowClass).toContain("flex-nowrap");
+    expect(pillsRowClass).toContain("shrink-0");
+    expect(pillsRowClass).not.toContain("flex-wrap");
+    const headerRowClass = unreadBtn.parentElement?.parentElement?.getAttribute("data-class") ?? "";
+    expect(headerRowClass).not.toContain("flex-wrap");
+
+    // 2. When unread alerts exist on a narrow closed-Duo pane (300px), normal feed renders without pulse
+    // and Mark all read sits outside the Unread/All pill container so Unread/All never stack vertically.
+    const unreadSnapshot: ProjectHubSnapshot = {
+      ...idleSnapshot,
+      outbox: [
+        {
+          id: "unread-1",
+          projectId: PROJECT_ID,
+          level: "attention",
+          title: "Needs your input",
+          body: "Review deployment plan.",
+          dedupeKey: null,
+          sourceRunId: null,
+          relatedTaskId: null,
+          relatedArtifactId: null,
+          status: "delivered",
+          answer: null,
+          createdAt: "2026-12-09T10:00:00.000Z",
+          deliveredAt: "2026-12-09T10:00:00.000Z",
+          readAt: null,
+        },
+      ],
+    };
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          paneWidth={300}
+          snapshot={unreadSnapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    expect(container.textContent).toContain("Needs your input");
+    expect(container.textContent).not.toContain("All caught up");
+    expect(container.textContent).not.toContain("In motion");
+    const markAllBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Mark all read",
+    )!;
+    const narrowUnreadBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Unread",
+    )!;
+    expect(markAllBtn).toBeDefined();
+    expect(markAllBtn.parentElement).not.toBe(narrowUnreadBtn.parentElement);
+  } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
