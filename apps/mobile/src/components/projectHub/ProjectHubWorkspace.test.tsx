@@ -144,7 +144,6 @@ vi.mock("../ui/AppText", () => ({
   AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
 }));
 vi.mock("../ui/Button", () => ({ Button: () => null }));
-vi.mock("../ui/Chip", () => ({ Chip: () => null }));
 vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
 vi.mock("../ui/EmptyState", () => ({
   EmptyState: ({ title }: { title: string }) => <div data-testid="empty-state">{title}</div>,
@@ -294,6 +293,7 @@ vi.mock("./ProjectHubArtifactsTab", () => ({
   ),
 }));
 
+import { CoordinatorThreadViewToggle } from "./CoordinatorThreadViewToggle";
 import { ProjectHubWorkspace } from "./ProjectHubWorkspace";
 
 function makeSnapshot(): ProjectHubSnapshot {
@@ -530,19 +530,27 @@ it("defaults to coordinator-left in split mode, hides the compact toggle, and sw
     expect(JSON.parse(hubHost.getAttribute("data-style") ?? "{}")).toMatchObject({ width: 399 });
     expect(JSON.parse(threadHost.getAttribute("data-style") ?? "{}")).toMatchObject({ flex: 1 });
 
-    // Coordinator thread header renders the For me | All activity toggle defaulting to For me.
-    const forMeButton = container.querySelector<HTMLButtonElement>('[data-segment="for_me"]');
-    const allActivityButton = container.querySelector<HTMLButtonElement>('[data-segment="all"]');
-    expect(allActivityButton).not.toBeNull();
-    expect(forMeButton).not.toBeNull();
-    const segmentedControl = forMeButton?.closest('[data-testid="segmented-control"]');
-    expect(segmentedControl?.getAttribute("data-selected")).toBe("for_me");
-    const segmentOrder = Array.from(
-      segmentedControl?.querySelectorAll<HTMLButtonElement>("[data-segment]") ?? [],
-    ).map((button) => button.getAttribute("data-segment"));
-    expect(segmentOrder).toEqual(["for_me", "all"]);
+    // Coordinator thread header renders the inline For me | All activity tab toggle defaulting to For me
+    // (no duplicate SegmentedControl in the thread pane header).
+    expect(container.querySelector('[data-testid="segmented-control"]')).toBeNull();
+    const forMeTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="For me"]',
+    );
+    const allActivityTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="All activity"]',
+    );
+    expect(forMeTab).not.toBeNull();
+    expect(allActivityTab).not.toBeNull();
+    expect(forMeTab?.getAttribute("aria-selected")).toBe("true");
+    expect(allActivityTab?.getAttribute("aria-selected")).toBe("false");
+    const toggleRow = forMeTab!.parentElement;
+    expect(toggleRow).toBe(allActivityTab!.parentElement);
+    const tabOrder = Array.from(
+      toggleRow?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? [],
+    ).map((button) => button.getAttribute("aria-label"));
+    expect(tabOrder).toEqual(["For me", "All activity"]);
     await act(async () => {
-      allActivityButton!.click();
+      allActivityTab!.click();
     });
     expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("all");
   } finally {
@@ -1053,6 +1061,222 @@ it("combines compact pane toggle and hub tabs on one row in unfolded portrait (>
     });
     const boardEl = container.querySelector('[data-testid="hub-board"]');
     expect(boardEl?.getAttribute("data-status-filter")).toBe("blocked");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("collapses the compact Coordinator pane header to one inline toggle + Expand row without repeating Coordinator", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedCoordinatorViewMode = "for_me";
+  setCoordinatorViewModeSpy.mockClear();
+  mockedSplitPage = {
+    mode: "single",
+    contentWidth: 402,
+    leadingWidth: null,
+    gap: 0,
+    trailingWidth: null,
+    alignedToHinge: false,
+    horizontalSafeInsetLeft: 0,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const onOpenFullscreenThread = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={0}
+          onOpenFullscreenThread={onOpenFullscreenThread}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-segment="thread"]')!.click();
+    });
+
+    // Only the top Hub | Coordinator switcher uses SegmentedControl; no second capsule stacked below.
+    expect(container.querySelectorAll('[data-testid="segmented-control"]')).toHaveLength(1);
+
+    const forMeTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="For me"]',
+    );
+    const allActivityTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="All activity"]',
+    );
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[role="button"][aria-label="Expand"]',
+    );
+    expect(forMeTab).not.toBeNull();
+    expect(allActivityTab).not.toBeNull();
+    expect(expandButton).not.toBeNull();
+    expect(forMeTab?.getAttribute("aria-selected")).toBe("true");
+    expect(allActivityTab?.getAttribute("aria-selected")).toBe("false");
+
+    // Inline toggle and Expand button share one single slim header row without a redundant Coordinator title.
+    const headerRow = expandButton!.parentElement;
+    expect(headerRow).not.toBeNull();
+    expect(forMeTab!.parentElement?.parentElement).toBe(headerRow);
+    expect(headerRow?.textContent).not.toContain("Coordinator");
+
+    await act(async () => {
+      allActivityTab!.click();
+    });
+    expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("all");
+
+    await act(async () => {
+      expandButton!.click();
+    });
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith(COORD_THREAD_ID);
+  } finally {
+    mockedCoordinatorViewMode = "for_me";
+    setCoordinatorViewModeSpy.mockClear();
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders Coordinator title, inline view toggle, and Expand in one row in split-pane mode, and preserves worker thread header controls", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockedCoordinatorViewMode = "for_me";
+  setCoordinatorViewModeSpy.mockClear();
+  mockedSplitOrder = "coordinator-left";
+  mockedSplitPage = {
+    mode: "split",
+    contentWidth: 875,
+    leadingWidth: 399,
+    gap: 1,
+    trailingWidth: 475,
+    alignedToHinge: true,
+    horizontalSafeInsetLeft: 76,
+    horizontalSafeInsetRight: 0,
+  };
+
+  const onOpenFullscreenThread = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot()}
+          activeWorkerCount={1}
+          onOpenFullscreenThread={onOpenFullscreenThread}
+          renderThreadPane={(threadId, isVisible) => (
+            <div
+              data-testid="embedded-thread"
+              data-thread-id={threadId}
+              data-visible={String(isVisible)}
+            />
+          )}
+        />,
+      );
+    });
+
+    const forMeTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="For me"]',
+    );
+    const allActivityTab = container.querySelector<HTMLButtonElement>(
+      '[role="tab"][aria-label="All activity"]',
+    );
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[role="button"][aria-label="Expand"]',
+    );
+    expect(forMeTab).not.toBeNull();
+    expect(allActivityTab).not.toBeNull();
+    expect(expandButton).not.toBeNull();
+
+    // Split-pane Coordinator header combines Coordinator title + inline toggle + Expand in one row.
+    const rightGroup = expandButton!.parentElement;
+    const headerRow = rightGroup?.parentElement;
+    expect(headerRow).not.toBeNull();
+    expect(forMeTab!.parentElement?.parentElement).toBe(rightGroup);
+    expect(headerRow?.textContent).toContain("Coordinator");
+    expect(headerRow?.textContent).toContain("For me");
+    expect(headerRow?.textContent).toContain("All activity");
+
+    await act(async () => {
+      allActivityTab!.click();
+    });
+    expect(setCoordinatorViewModeSpy).toHaveBeenCalledWith("all");
+
+    await act(async () => {
+      expandButton!.click();
+    });
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith(COORD_THREAD_ID);
+
+    // Inspecting a worker thread shows the < Coordinator back pill, worker title, and Expand button.
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[role="tab"][aria-label="Threads"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="select-worker-thread"]')!.click();
+    });
+
+    expect(container.querySelector('[role="tab"][aria-label="For me"]')).toBeNull();
+    const backPill = container.querySelector<HTMLButtonElement>(
+      '[role="button"][aria-label="Coordinator"]',
+    );
+    const workerExpand = container.querySelector<HTMLButtonElement>(
+      '[role="button"][aria-label="Expand"]',
+    );
+    expect(backPill).not.toBeNull();
+    expect(workerExpand).not.toBeNull();
+    const workerHeaderRow = workerExpand!.parentElement;
+    expect(workerHeaderRow?.textContent).toContain("Coordinator");
+    expect(workerHeaderRow?.textContent).toContain("Worker thread");
+
+    await act(async () => {
+      workerExpand!.click();
+    });
+    expect(onOpenFullscreenThread).toHaveBeenCalledWith(ThreadId.make("thread-worker-99"));
+  } finally {
+    mockedSplitOrder = "coordinator-left";
+    mockedCoordinatorViewMode = "for_me";
+    setCoordinatorViewModeSpy.mockClear();
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("keeps CoordinatorThreadViewToggle defaulting to the segmented variant for fullscreen threads", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const onChange = vi.fn();
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(<CoordinatorThreadViewToggle mode="for_me" onChange={onChange} />);
+    });
+
+    const segmentedControl = container.querySelector('[data-testid="segmented-control"]');
+    expect(segmentedControl).not.toBeNull();
+    expect(segmentedControl?.getAttribute("data-selected")).toBe("for_me");
+    const allButton = container.querySelector<HTMLButtonElement>('[data-segment="all"]');
+    expect(allButton).not.toBeNull();
+    await act(async () => {
+      allButton!.click();
+    });
+    expect(onChange).toHaveBeenCalledWith("all");
   } finally {
     act(() => root.unmount());
     vi.unstubAllGlobals();

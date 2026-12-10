@@ -40,7 +40,6 @@ import { useProjectHubSplitOrder } from "../../state/useProjectHubSplitOrder";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text } from "../ui/AppText";
 import { Button } from "../ui/Button";
-import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { SegmentedControl } from "../ui/SegmentedControl";
@@ -153,6 +152,7 @@ function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
   readonly activeThreadId: ThreadId | null;
   readonly coordinatorThreadId: ThreadId | null;
+  readonly isSplitPane: boolean;
   readonly isWorkerThread: boolean;
   readonly unreadOutboxCount: number;
   readonly onReturnToCoordinator: () => void;
@@ -176,58 +176,118 @@ function ProjectHubThreadPaneHeader(props: {
         })`Coordinator · ${{ count: props.unreadOutboxCount }}`
       : gt({ context: "back to Coordinator thread" })`Coordinator`;
 
-  return (
-    <View className="border-b border-border-subtle bg-card">
-      <View className="flex-row items-center justify-between gap-2 px-3 py-2">
+  const activeThreadId = props.activeThreadId;
+  const onOpenFullscreenThread = props.onOpenFullscreenThread;
+  const expandButton =
+    activeThreadId && onOpenFullscreenThread ? (
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={gt`Expand`}
+        hitSlop={6}
+        onPress={() => onOpenFullscreenThread(activeThreadId)}
+        className="size-7 shrink-0 items-center justify-center rounded-lg active:opacity-70"
+      >
+        <SymbolView
+          name="arrow.up.left.and.arrow.down.right"
+          size={14}
+          tintColorClassName="accent-foreground-muted"
+        />
+      </Pressable>
+    ) : null;
+
+  if (isWorkerThread) {
+    return (
+      <View
+        className={
+          props.isSplitPane
+            ? "flex-row items-center justify-between gap-2 border-b border-border-subtle bg-screen px-3 py-1.5"
+            : "flex-row items-center justify-between gap-2 border-b border-border-subtle bg-screen px-3 py-1"
+        }
+      >
         <View className="min-w-0 flex-1 flex-row items-center gap-2">
-          {isWorkerThread ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={coordinatorBackLabel}
-              hitSlop={6}
-              onPress={props.onReturnToCoordinator}
-              className="shrink-0 flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1 active:opacity-80"
-            >
-              <SymbolView
-                name="chevron.left"
-                size={11}
-                tintColorClassName="accent-primary-foreground"
-              />
-              <Text textRole="caption" className="font-t3-semibold text-primary-foreground">
-                {coordinatorBackLabel}
-              </Text>
-            </Pressable>
-          ) : (
-            <SymbolView name="robot" size={15} tintColorClassName="accent-foreground-muted" />
-          )}
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={coordinatorBackLabel}
+            hitSlop={6}
+            onPress={props.onReturnToCoordinator}
+            className="shrink-0 flex-row items-center gap-1 rounded-full bg-primary px-2.5 py-1 active:opacity-80"
+          >
+            <SymbolView
+              name="chevron.left"
+              size={11}
+              tintColorClassName="accent-primary-foreground"
+            />
+            <Text textRole="caption" className="font-t3-semibold text-primary-foreground">
+              {coordinatorBackLabel}
+            </Text>
+          </Pressable>
           <Text
             textRole="label"
             numberOfLines={1}
             className="min-w-0 flex-1 font-t3-semibold text-foreground"
           >
-            {isWorkerThread ? (activeShell?.title ?? gt`Worker thread`) : gt`Coordinator`}
+            {activeShell?.title ?? gt`Worker thread`}
           </Text>
         </View>
-
-        <View className="flex-row items-center gap-1.5">
-          {props.activeThreadId && props.onOpenFullscreenThread ? (
-            <Chip
-              label={gt`Expand`}
-              icon="arrow.up.left.and.arrow.down.right"
-              size="small"
-              onPress={() => props.onOpenFullscreenThread?.(props.activeThreadId!)}
-            />
-          ) : null}
-        </View>
+        {expandButton}
       </View>
-      {isCoordinatorThread ? (
-        <View className="px-3 pb-2">
+    );
+  }
+
+  if (isCoordinatorThread) {
+    if (!props.isSplitPane) {
+      return (
+        <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-screen px-3">
           <CoordinatorThreadViewToggle
+            variant="inline"
             mode={coordinatorViewMode}
             onChange={setCoordinatorViewMode}
           />
+          {expandButton}
         </View>
-      ) : null}
+      );
+    }
+
+    return (
+      <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-screen px-3 pt-1">
+        <View className="min-w-0 shrink flex-row items-center gap-1.5 pb-0.5">
+          <SymbolView name="robot" size={14} tintColorClassName="accent-foreground-muted" />
+          <Text
+            textRole="label"
+            numberOfLines={1}
+            className="min-w-0 shrink font-t3-semibold text-foreground"
+          >
+            {gt`Coordinator`}
+          </Text>
+        </View>
+        <View className="shrink-0 flex-row items-center gap-2">
+          <CoordinatorThreadViewToggle
+            variant="inline"
+            mode={coordinatorViewMode}
+            onChange={setCoordinatorViewMode}
+          />
+          {expandButton}
+        </View>
+      </View>
+    );
+  }
+
+  if (!props.isSplitPane) {
+    return null;
+  }
+
+  return (
+    <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle bg-screen px-3 py-2">
+      <View className="min-w-0 shrink flex-row items-center gap-1.5">
+        <SymbolView name="robot" size={14} tintColorClassName="accent-foreground-muted" />
+        <Text
+          textRole="label"
+          numberOfLines={1}
+          className="min-w-0 shrink font-t3-semibold text-foreground"
+        >
+          {gt`Coordinator`}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -642,6 +702,7 @@ export function ProjectHubWorkspace(props: {
         environmentId={props.environmentId}
         activeThreadId={activeThreadId}
         coordinatorThreadId={coordinatorThreadId}
+        isSplitPane={isSplitPane}
         isWorkerThread={isInspectingWorker}
         unreadOutboxCount={openOutboxQuestionCount}
         onReturnToCoordinator={handleJumpToCoordinator}
@@ -858,8 +919,20 @@ export function ProjectHubWorkspace(props: {
             </View>
           </View>
         ) : (
-          <View className="border-b border-border-subtle bg-screen px-3 pt-1.5">
-            <View className={showHubPane ? "pb-1" : "pb-1.5"}>
+          <View
+            className={
+              showHubPane || (!isInspectingWorker && coordinatorThreadId === null)
+                ? "border-b border-border-subtle bg-screen px-3 pt-1.5"
+                : "bg-screen px-3 pt-1.5"
+            }
+          >
+            <View
+              className={
+                showHubPane || isInspectingWorker || coordinatorThreadId !== null
+                  ? "pb-1"
+                  : "pb-1.5"
+              }
+            >
               <SegmentedControl<ProjectHubCompactPane>
                 options={compactPaneOptions}
                 selected={viewState.compactPane}
