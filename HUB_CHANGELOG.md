@@ -12,6 +12,25 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261210.35 — 2026-12-10
+
+Inbox promoted to tab #1 with a pinned Settings gear across Web, Desktop, and Mobile, plus coworker workflow upgrades for Threads, Coordinator noise filtering, Artifact split view, and inline HTML media.
+
+### New
+
+- **Inbox tab #1 & pinned Hub Settings gear (Web, Desktop & Mobile)**: Elevated Project Hub notifications and Catch-Up Briefs out of the old rightmost `Overview` tab into slot #1 (`Inbox`) with an unread badge that stays visible at every viewport width. Hub configuration (Project Goal, Politeness & Quiet Hours, Coordinator/Worker models, cross-project messages, and Disable Hub) now lives behind a pinned **Settings** gear accessible from any tab, alongside a one-tap **Mark all read** button that keeps open decision questions visible until answered.
+- **Manual Settle / Un-settle on Hub Threads rows (Web & Desktop)**: Settle or un-settle worker and project threads directly from the Project Hub **Threads** tab without opening each thread first.
+- **Chat thread picker in expanded Artifact split view (Web & Desktop)**: Switch which chat thread sits beside an expanded Artifact using a searchable dropdown picker without leaving the split view.
+
+### Improved
+
+- **Calmer Coordinator thread default (`For me`, Web & Mobile)**: Coordinator threads now default to the **For me** filter (showing your messages and Coordinator replies while tucking internal inbox/heartbeat activity behind **All activity**).
+- **Direct sidebar jump to unread Inbox alerts**: Clicking a Project Hub with unread notifications in the sidebar opens straight to **Inbox**, while opening a caught-up Hub lands on **Threads** (`?tab=overview` links alias cleanly to `inbox`).
+
+### Fixed
+
+- **Inline `data:` and `blob:` media in HTML Artifacts**: Allowed inline data and blob audio/video sources inside the sandboxed HTML Artifact frame CSP so self-contained HTML reports with embedded media play reliably.
+
 ## v0.1.15-nightly.20261209.34 — 2026-12-09
 
 Rich agent-specified push notification and Live Activity summaries across iOS, Android, and Relay, plus per-Hub chat-only Slack collaborators with explicit Coordinator sender attribution.
