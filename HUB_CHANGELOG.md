@@ -12,6 +12,20 @@ Then run:
   vp run --filter @t3tools/hub-web changelog:build
 -->
 
+## v0.1.15-nightly.20261211.37 — 2026-12-11
+
+Slimmer mobile Coordinator pane chrome, Review Policy controls directly in Web Hub settings, and one-tap `+1 review round` recovery on Inbox cards across Web and Mobile.
+
+### New
+
+- **One-tap `+1 review round` on Inbox cards (Web & Mobile)**: When an Inbox update references a Board task that has hit its review round cap, authorized users now see a one-tap **+1 review round** action right on the Inbox card and Coordinator question banner (with independent per-task loading states) instead of having to hunt down the task on the Board.
+- **Review Policy in Web Hub settings**: **Max review rounds** and **Escalate unresolved P1** controls now live directly inside **Hub settings** (gear icon) on Web and Desktop, matching Mobile.
+
+### Improved
+
+- **Slimmer mobile Coordinator pane header**: Collapsed the mobile Coordinator pane's stacked top chrome down to a single slim hairline bar—removing the redundant `Coordinator` header row in compact mode and placing inline **For me** / **All activity** tabs alongside a compact icon-only expand button to reclaim ~80px of vertical conversation space.
+- **Clearer review-cap escalation guidance**: Review-cap errors now point directly to **Hub settings (gear icon) → Review policy** and guide Coordinators to attach the related task so the real one-tap **+1 review round** button appears in the Inbox.
+
 ## v0.1.15-nightly.20261210.36 — 2026-12-10
 
 Full-bleed browser viewer for shared artifacts, mobile worker model pickers for Implementation and Code Review roles, Suggested Rules timestamps across Mobile and Web, and a richer caught-up Inbox pulse.
