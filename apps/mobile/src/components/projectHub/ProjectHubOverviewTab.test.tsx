@@ -298,6 +298,10 @@ vi.mock("../../state/server", async () => {
         __mockKind: "dismiss",
         permissionAtom: () => allow,
       },
+      projectHubGrantReviewRound: {
+        __mockKind: "grantReviewRound",
+        permissionAtom: () => allow,
+      },
     },
   };
 });

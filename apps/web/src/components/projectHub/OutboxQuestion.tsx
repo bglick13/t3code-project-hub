@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import {
+  findReviewCappedTaskForOutboxMessage,
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   openOutboxQuestions,
@@ -17,6 +18,7 @@ import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type EnvironmentId,
+  type ProjectHubSnapshot,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react";
@@ -26,11 +28,13 @@ import {
   ChevronUpIcon,
   MessageCircleQuestionIcon,
   MessageSquareIcon,
+  PlusIcon,
   SendIcon,
   XIcon,
 } from "lucide-react";
 import { useState } from "react";
 
+import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -320,19 +324,31 @@ export function OutboxQuestionChoices({
 export function CoordinatorOutboxQuestions({
   environmentId,
   outbox,
+  snapshot,
   supportsCustomAnswer = false,
 }: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
+  readonly snapshot?:
+    | Pick<ProjectHubSnapshot, "tasks" | "config" | "supportsReviewRoundGrant">
+    | undefined;
   readonly supportsCustomAnswer?: boolean | undefined;
 }) {
   const gt = useGT();
+  const resolveMessage = useMessages();
   const canDismiss = useAtomValue(
     serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
   );
+  const canGrantReviewRound =
+    useAtomValue(serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId)) &&
+    snapshot?.supportsReviewRoundGrant === true;
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound, {
+    reportFailure: false,
+  });
   const [collapsedLeadId, setCollapsedLeadId] = useState<string | null>(null);
   const [busyDismissId, setBusyDismissId] = useState<string | null>(null);
+  const [busyGrantTaskIds, setBusyGrantTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedBodyIds, setExpandedBodyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [customDraftsById, setCustomDraftsById] = useState<
     ReadonlyMap<string, OutboxCustomReplyDraft>
@@ -381,6 +397,42 @@ export function CoordinatorOutboxQuestions({
       toastManager.add({
         type: "success",
         title: gt`Question dismissed`,
+      });
+    }
+  };
+
+  const handleGrantReviewRound = async (
+    taskId: string,
+    projectId: ProjectOutboxMessage["projectId"],
+  ) => {
+    if (!canGrantReviewRound || busyGrantTaskIds.has(taskId)) return;
+    setBusyGrantTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+    const result = await grantReviewRound({
+      environmentId,
+      input: { projectId, taskId, rounds: 1 },
+    }).finally(() => {
+      setBusyGrantTaskIds((prev) => {
+        if (!prev.has(taskId)) return prev;
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Granted +1 review round`,
+      });
+    } else if (!isAtomCommandInterrupted(result)) {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to grant review round`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
   };
@@ -457,6 +509,9 @@ export function CoordinatorOutboxQuestions({
             const trimmedBody = message.body.trim();
             const longBody = isLongCoordinatorQuestionBody(trimmedBody);
             const bodyExpanded = expandedBodyIds.has(message.id);
+            const cappedTask = canGrantReviewRound
+              ? findReviewCappedTaskForOutboxMessage(message, snapshot)
+              : null;
             return (
               <div key={message.id} className="flex min-w-0 flex-col gap-1.5">
                 <div className="flex min-w-0 items-start justify-between gap-2">
@@ -505,6 +560,25 @@ export function CoordinatorOutboxQuestions({
                   customReplyDraft={customDraftsById.get(message.id)}
                   onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next)}
                 />
+                {cappedTask !== null ? (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={busyGrantTaskIds.has(cappedTask.task.id)}
+                      onClick={() =>
+                        void handleGrantReviewRound(cappedTask.task.id, message.projectId)
+                      }
+                    >
+                      <PlusIcon />
+                      {busyGrantTaskIds.has(cappedTask.task.id) ? (
+                        <T>Granting…</T>
+                      ) : (
+                        <T context="grant extra review round on outbox card">+1 review round</T>
+                      )}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
             );
           })}

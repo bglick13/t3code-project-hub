@@ -1,5 +1,6 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  findReviewCappedTaskForOutboxMessage,
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   openOutboxQuestions,
@@ -12,6 +13,7 @@ import {
   MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type EnvironmentId,
+  type ProjectHubSnapshot,
   type ProjectOutboxMessage,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -260,6 +262,9 @@ const EMPTY_OUTBOX_DRAFTS: ReadonlyMap<string, OutboxCustomReplyDraft> = new Map
 export function CoordinatorOutboxQuestions(props: {
   readonly environmentId: EnvironmentId;
   readonly outbox: ReadonlyArray<ProjectOutboxMessage>;
+  readonly snapshot?:
+    | Pick<ProjectHubSnapshot, "tasks" | "config" | "supportsReviewRoundGrant">
+    | undefined;
   readonly supportsCustomAnswer?: boolean | undefined;
   readonly customDraftsById?: ReadonlyMap<string, OutboxCustomReplyDraft> | undefined;
   readonly onCustomDraftChange?:
@@ -275,11 +280,19 @@ export function CoordinatorOutboxQuestions(props: {
   const canDismiss = useAtomValue(
     serverEnvironment.projectHubOutboxDismiss.permissionAtom(props.environmentId),
   );
+  const canGrantReviewRound =
+    useAtomValue(
+      serverEnvironment.projectHubGrantReviewRound.permissionAtom(props.environmentId),
+    ) && props.snapshot?.supportsReviewRoundGrant === true;
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss, {
+    reportFailure: false,
+  });
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound, {
     reportFailure: false,
   });
   const [collapsedLeadId, setCollapsedLeadId] = useState<string | null>(null);
   const [busyDismissId, setBusyDismissId] = useState<string | null>(null);
+  const [busyGrantTaskIds, setBusyGrantTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedBodyIds, setExpandedBodyIds] = useState<ReadonlySet<string>>(() => new Set());
   const [localCustomDraftsById, setLocalCustomDraftsById] = useState<
     ReadonlyMap<string, OutboxCustomReplyDraft>
@@ -341,6 +354,36 @@ export function CoordinatorOutboxQuestions(props: {
     } else {
       Dialog.alert(
         gt`Could not dismiss message`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleGrantReviewRound = async (
+    taskId: string,
+    projectId: ProjectOutboxMessage["projectId"],
+  ) => {
+    if (!canGrantReviewRound || busyGrantTaskIds.has(taskId)) return;
+    setBusyGrantTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+    const result = await grantReviewRound({
+      environmentId: props.environmentId,
+      input: { projectId, taskId, rounds: 1 },
+    }).finally(() => {
+      setBusyGrantTaskIds((prev) => {
+        if (!prev.has(taskId)) return prev;
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    });
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to grant review round`,
         formatEnvironmentQueryError(result.cause, resolveMessage),
       );
     }
@@ -446,6 +489,9 @@ export function CoordinatorOutboxQuestions(props: {
               const trimmedBody = message.body.trim();
               const longBody = isLongCoordinatorQuestionBody(trimmedBody);
               const bodyExpanded = expandedBodyIds.has(message.id);
+              const cappedTask = canGrantReviewRound
+                ? findReviewCappedTaskForOutboxMessage(message, props.snapshot)
+                : null;
               return (
                 <View key={message.id} className="gap-1.5">
                   <View className="flex-row items-start justify-between gap-2">
@@ -510,6 +556,25 @@ export function CoordinatorOutboxQuestions(props: {
                     customReplyDraft={customDraftsById.get(message.id)}
                     onCustomReplyDraftChange={(next) => setCustomDraft(message.id, next, message)}
                   />
+                  {cappedTask !== null ? (
+                    <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+                      <Chip
+                        label={
+                          busyGrantTaskIds.has(cappedTask.task.id)
+                            ? gt`Granting…`
+                            : gt({
+                                context: "grant extra review round on outbox card",
+                              })`+1 review round`
+                        }
+                        icon="plus"
+                        size="small"
+                        disabled={busyGrantTaskIds.has(cappedTask.task.id)}
+                        onPress={() =>
+                          void handleGrantReviewRound(cappedTask.task.id, message.projectId)
+                        }
+                      />
+                    </View>
+                  ) : null}
                 </View>
               );
             })}

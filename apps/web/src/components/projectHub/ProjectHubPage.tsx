@@ -971,6 +971,7 @@ export function ProjectHubSplitWorkspace({
               <CoordinatorOutboxQuestions
                 environmentId={environmentId}
                 outbox={snapshot.outbox}
+                snapshot={snapshot}
                 supportsCustomAnswer={snapshot.supportsOutboxCustomAnswer === true}
               />
             ) : null}

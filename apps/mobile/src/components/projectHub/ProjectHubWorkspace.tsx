@@ -713,6 +713,7 @@ export function ProjectHubWorkspace(props: {
           <CoordinatorOutboxQuestions
             environmentId={props.environmentId}
             outbox={outboxWithRetainedDrafts}
+            snapshot={props.snapshot}
             supportsCustomAnswer={props.snapshot.supportsOutboxCustomAnswer === true}
             customDraftsById={outboxCustomDrafts}
             onCustomDraftChange={handleOutboxCustomDraftChange}

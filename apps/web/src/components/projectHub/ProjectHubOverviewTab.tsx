@@ -8,6 +8,7 @@ import {
 import {
   buildOutboxSnapshotSignature,
   compareOutboxMessagesDesc,
+  findReviewCappedTaskForOutboxMessage,
   isLongOutboxBody,
   isProjectHubOutboxFilterTruncated,
   matchesProjectHubOutboxFilter,
@@ -55,6 +56,7 @@ import {
   KanbanIcon,
   Maximize2Icon,
   MessageSquareIcon,
+  PlusIcon,
   RotateCcwIcon,
   XIcon,
 } from "lucide-react";
@@ -252,6 +254,7 @@ export function ProjectHubOverviewTab({
   const reconciledOutboxKeyRef = useRef<string | null>(null);
   const reconciledOutboxSnapshotRef = useRef<ProjectHubSnapshot | null>(null);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
+  const [busyGrantTaskIds, setBusyGrantTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
@@ -309,6 +312,9 @@ export function ProjectHubOverviewTab({
   const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
   const markAllOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkAllRead);
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound, {
+    reportFailure: false,
+  });
   const canMarkOutboxRead = useAtomValue(
     serverEnvironment.projectHubOutboxMarkRead.permissionAtom(environmentId),
   );
@@ -318,6 +324,9 @@ export function ProjectHubOverviewTab({
   const canDismissOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
   );
+  const canGrantReviewRound =
+    useAtomValue(serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId)) &&
+    snapshot.supportsReviewRoundGrant === true;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
@@ -1000,6 +1009,61 @@ export function ProjectHubOverviewTab({
         setReadingOutboxId(null);
       }
     }
+  };
+
+  const handleGrantReviewRound = async (taskId: string) => {
+    if (!canGrantReviewRound || busyGrantTaskIds.has(taskId)) return;
+    setBusyGrantTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+    const result = await grantReviewRound({
+      environmentId,
+      input: { projectId, taskId, rounds: 1 },
+    }).finally(() => {
+      setBusyGrantTaskIds((prev) => {
+        if (!prev.has(taskId)) return prev;
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Granted +1 review round`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to grant review round`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const renderGrantReviewRoundButton = (message: ProjectOutboxMessage) => {
+    if (!canGrantReviewRound) return null;
+    const cappedTask = findReviewCappedTaskForOutboxMessage(message, snapshot);
+    if (cappedTask === null) return null;
+    const isGranting = busyGrantTaskIds.has(cappedTask.task.id);
+    return (
+      <Button
+        size="xs"
+        variant="outline"
+        disabled={isGranting}
+        onClick={() => void handleGrantReviewRound(cappedTask.task.id)}
+      >
+        <PlusIcon />
+        {isGranting ? (
+          <T>Granting…</T>
+        ) : (
+          <T context="grant extra review round on outbox card">+1 review round</T>
+        )}
+      </Button>
+    );
   };
 
   const toggleOutboxExpanded = (messageId: string) => {
@@ -1779,8 +1843,12 @@ export function ProjectHubOverviewTab({
                                 />
                                 {isLongBody ||
                                 (message.relatedArtifactId && onOpenArtifact) ||
-                                (message.relatedTaskId && onNavigateTab) ? (
+                                (message.relatedTaskId && onNavigateTab) ||
+                                (canGrantReviewRound &&
+                                  findReviewCappedTaskForOutboxMessage(message, snapshot) !==
+                                    null) ? (
                                   <div className="flex flex-wrap items-center gap-1.5">
+                                    {renderGrantReviewRoundButton(message)}
                                     {isLongBody ? (
                                       <Button
                                         size="xs"
@@ -1988,13 +2056,16 @@ export function ProjectHubOverviewTab({
                       </div>
 
                       {(message.relatedArtifactId && onOpenArtifact) ||
-                      (message.relatedTaskId && onNavigateTab) ? (
+                      (message.relatedTaskId && onNavigateTab) ||
+                      (canGrantReviewRound &&
+                        findReviewCappedTaskForOutboxMessage(message, snapshot) !== null) ? (
                         <div
                           className={cn(
                             "flex flex-wrap items-center gap-1.5",
                             isUnread && "ps-3.5",
                           )}
                         >
+                          {renderGrantReviewRoundButton(message)}
                           {message.relatedTaskId && onNavigateTab ? (
                             <Button
                               size="xs"
@@ -2129,6 +2200,7 @@ export function ProjectHubOverviewTab({
                 />
               </DialogPanel>
               <DialogFooter>
+                {renderGrantReviewRoundButton(readingOutboxMessage)}
                 {readingOutboxMessage.relatedArtifactId && onOpenArtifact ? (
                   <Button
                     size="sm"

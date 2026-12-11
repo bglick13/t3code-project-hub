@@ -15443,5 +15443,7 @@
   "178e0f62e7514791": "Ver todo",
   "fbf32036a7486321": ["Abrir tarea en revisión: ", ["title"]],
   "70d8463b5e29aa03": ["Abrir tarea en progreso: ", ["title"]],
-  "7b91da4f4b25fe5c": ["Abrir automatizaciones programadas: ", ["title"]]
+  "7b91da4f4b25fe5c": ["Abrir automatizaciones programadas: ", ["title"]],
+  "e671ae6616a998cc": "Concediendo…",
+  "bf5dba0be4b9a1ed": "+1 ronda de revisión"
 }

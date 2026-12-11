@@ -15418,5 +15418,7 @@
   "178e0f62e7514791": "Ver tudo",
   "fbf32036a7486321": ["Abrir tarefa em revisão: ", ["title"]],
   "70d8463b5e29aa03": ["Abrir tarefa em progresso: ", ["title"]],
-  "7b91da4f4b25fe5c": ["Abrir automações agendadas: ", ["title"]]
+  "7b91da4f4b25fe5c": ["Abrir automações agendadas: ", ["title"]],
+  "e671ae6616a998cc": "Concedendo…",
+  "bf5dba0be4b9a1ed": "+1 rodada de revisão"
 }

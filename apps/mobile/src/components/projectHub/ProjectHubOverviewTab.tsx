@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   buildOutboxSnapshotSignature,
   compareOutboxMessagesDesc,
+  findReviewCappedTaskForOutboxMessage,
   isLongOutboxBody,
   isProjectHubOutboxFilterTruncated,
   matchesProjectHubOutboxFilter,
@@ -124,6 +125,9 @@ export function ProjectHubOverviewTab(props: {
   const canDismissOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
   );
+  const canGrantReviewRound =
+    useAtomValue(serverEnvironment.projectHubGrantReviewRound.permissionAtom(environmentId)) &&
+    snapshot.supportsReviewRoundGrant === true;
 
   const [savingAttention, setSavingAttention] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
@@ -154,6 +158,7 @@ export function ProjectHubOverviewTab(props: {
   const reconciledOutboxKeyRef = useRef<string | null>(null);
   const reconciledOutboxSnapshotRef = useRef<ProjectHubSnapshot | null>(null);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
+  const [busyGrantTaskIds, setBusyGrantTaskIds] = useState<ReadonlySet<string>>(() => new Set());
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
   const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
@@ -214,6 +219,9 @@ export function ProjectHubOverviewTab(props: {
     reportFailure: false,
   });
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss, {
+    reportFailure: false,
+  });
+  const grantReviewRound = useAtomCommand(serverEnvironment.projectHubGrantReviewRound, {
     reportFailure: false,
   });
 
@@ -846,6 +854,53 @@ export function ProjectHubOverviewTab(props: {
     }
   };
 
+  const handleGrantReviewRound = async (taskId: string) => {
+    if (!canGrantReviewRound || busyGrantTaskIds.has(taskId)) return;
+    setBusyGrantTaskIds((prev) => {
+      if (prev.has(taskId)) return prev;
+      const next = new Set(prev);
+      next.add(taskId);
+      return next;
+    });
+    const result = await grantReviewRound({
+      environmentId,
+      input: { projectId, taskId, rounds: 1 },
+    }).finally(() => {
+      setBusyGrantTaskIds((prev) => {
+        if (!prev.has(taskId)) return prev;
+        const next = new Set(prev);
+        next.delete(taskId);
+        return next;
+      });
+    });
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt`Failed to grant review round`,
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const renderGrantReviewRoundChip = (message: ProjectOutboxMessage) => {
+    if (!canGrantReviewRound) return null;
+    const cappedTask = findReviewCappedTaskForOutboxMessage(message, snapshot);
+    if (cappedTask === null) return null;
+    const isGranting = busyGrantTaskIds.has(cappedTask.task.id);
+    return (
+      <Chip
+        label={
+          isGranting
+            ? gt`Granting…`
+            : gt({ context: "grant extra review round on outbox card" })`+1 review round`
+        }
+        icon="plus"
+        size="small"
+        disabled={isGranting}
+        onPress={() => void handleGrantReviewRound(cappedTask.task.id)}
+      />
+    );
+  };
+
   const toggleOutboxExpanded = (messageId: string) => {
     setExpandedOutboxIds((prev) => {
       const next = new Set(prev);
@@ -1384,8 +1439,11 @@ export function ProjectHubOverviewTab(props: {
                               {isLongBody ||
                               item.relatedArtifactId ||
                               (item.relatedTaskId &&
-                                (props.onOpenBoardTask || props.onOpenBoardStatus)) ? (
+                                (props.onOpenBoardTask || props.onOpenBoardStatus)) ||
+                              (canGrantReviewRound &&
+                                findReviewCappedTaskForOutboxMessage(item, snapshot) !== null) ? (
                                 <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+                                  {renderGrantReviewRoundChip(item)}
                                   {isLongBody ? (
                                     <Chip
                                       label={gt`Read full brief`}
@@ -1546,6 +1604,7 @@ export function ProjectHubOverviewTab(props: {
                   />
 
                   <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+                    {renderGrantReviewRoundChip(item)}
                     {item.relatedArtifactId ? (
                       <Chip
                         label={gt`Open artifact`}
@@ -1686,6 +1745,7 @@ export function ProjectHubOverviewTab(props: {
             />
 
             <View className="flex-row flex-wrap items-center gap-2 pt-1">
+              {renderGrantReviewRoundChip(readingOutboxMessage)}
               {readingOutboxMessage.relatedArtifactId ? (
                 <Chip
                   label={gt`Open artifact`}

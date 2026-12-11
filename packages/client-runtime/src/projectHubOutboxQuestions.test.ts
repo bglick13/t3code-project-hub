@@ -2,6 +2,7 @@ import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProjectHubRequestError,
   type ProjectBoardTask,
+  type ProjectHubSnapshot,
   type ProjectHubTimer,
   type ProjectId,
   type ProjectOutboxMessage,
@@ -12,6 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildOutboxSnapshotSignature,
   compareOutboxMessagesDesc,
+  findReviewCappedTaskForOutboxMessage,
   isCustomOutboxAnswer,
   isLongCoordinatorQuestionBody,
   isLongOutboxBody,
@@ -651,5 +653,104 @@ describe("outbox exact counts and paged merge helpers", () => {
     expect(
       summarizeOutboxBodyPreview("\n## **Ship** `v1` [notes](https://example.com)\nSecond"),
     ).toBe("Ship v1 notes");
+  });
+
+  it("identifies review-capped non-terminal tasks for outbox messages", () => {
+    const projectId = "proj-1" as ProjectId;
+    const baseTask = (overrides: Partial<ProjectBoardTask> = {}): ProjectBoardTask => ({
+      id: "task-1",
+      projectId,
+      channelId: "chan-1",
+      seq: 241,
+      title: "Fix review cap",
+      description: "",
+      status: "claimed",
+      priority: 1,
+      labels: [],
+      dependsOn: [],
+      claimedByThreadId: null,
+      leaseExpiresAt: null,
+      resultSummary: null,
+      resultArtifactIds: [],
+      linkedPrUrl: null,
+      linkedBranch: null,
+      targetEnvironmentId: null,
+      reviewRound: 2,
+      reviewBonusRounds: 0,
+      createdByThreadId: null,
+      createdAt: "2026-12-11T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      completedAt: null,
+      ...overrides,
+    });
+    const configWithCap = (maxRounds: number) =>
+      ({
+        reviewPolicy: { maxRounds, escalateUnresolvedP1: true },
+      }) as unknown as ProjectHubSnapshot["config"];
+
+    // Capped at default maxRounds (2) when config is null.
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        { config: null, tasks: [baseTask({ reviewRound: 2 })] },
+      ),
+    ).toEqual({
+      task: expect.objectContaining({ id: "task-1" }),
+      reviewRound: 2,
+      effectiveCap: 2,
+    });
+
+    // Bonus rounds raise effectiveCap above reviewRound -> uncapped (null).
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        {
+          config: configWithCap(2),
+          tasks: [baseTask({ reviewRound: 2, reviewBonusRounds: 1 })],
+        },
+      ),
+    ).toBeNull();
+
+    // Below custom cap -> null.
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        { config: configWithCap(4), tasks: [baseTask({ reviewRound: 3 })] },
+      ),
+    ).toBeNull();
+
+    // Completed, canceled, or failed tasks -> null even if at cap.
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        { config: configWithCap(2), tasks: [baseTask({ status: "completed", reviewRound: 2 })] },
+      ),
+    ).toBeNull();
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        { config: configWithCap(2), tasks: [baseTask({ status: "canceled", reviewRound: 2 })] },
+      ),
+    ).toBeNull();
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "task-1" },
+        { config: configWithCap(2), tasks: [baseTask({ status: "failed", reviewRound: 2 })] },
+      ),
+    ).toBeNull();
+
+    // Missing relatedTaskId or unknown task -> null.
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: null },
+        { config: configWithCap(2), tasks: [baseTask({ reviewRound: 2 })] },
+      ),
+    ).toBeNull();
+    expect(
+      findReviewCappedTaskForOutboxMessage(
+        { relatedTaskId: "missing" },
+        { config: configWithCap(2), tasks: [baseTask({ reviewRound: 2 })] },
+      ),
+    ).toBeNull();
   });
 });

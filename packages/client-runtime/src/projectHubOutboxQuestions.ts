@@ -1,5 +1,6 @@
 import {
   boardTaskDisplayStatus,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
@@ -509,6 +510,39 @@ export function selectRecentlyHandledOutbox(
       return compareOutboxMessagesDesc(left, right);
     })
     .slice(0, limit);
+}
+
+export interface ReviewCappedOutboxTask {
+  readonly task: ProjectBoardTask;
+  readonly reviewRound: number;
+  readonly effectiveCap: number;
+}
+
+/**
+ * Returns the related non-terminal Board task when an Outbox message points to a task currently
+ * at or over its effective review round cap (`maxRounds + reviewBonusRounds`).
+ */
+export function findReviewCappedTaskForOutboxMessage(
+  message: Pick<ProjectOutboxMessage, "relatedTaskId">,
+  snapshot: Pick<ProjectHubSnapshot, "tasks" | "config"> | null | undefined,
+): ReviewCappedOutboxTask | null {
+  if (snapshot == null) return null;
+  const relatedTaskId = message.relatedTaskId;
+  if (relatedTaskId === null || relatedTaskId.length === 0) return null;
+  const task = snapshot.tasks.find((candidate) => candidate.id === relatedTaskId);
+  if (task === undefined) return null;
+  if (task.status === "completed" || task.status === "canceled" || task.status === "failed") {
+    return null;
+  }
+  const baseMaxRounds =
+    snapshot.config?.reviewPolicy.maxRounds ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds;
+  const effectiveCap = baseMaxRounds + (task.reviewBonusRounds ?? 0);
+  if (task.reviewRound < effectiveCap) return null;
+  return {
+    task,
+    reviewRound: task.reviewRound,
+    effectiveCap,
+  };
 }
 
 /** Extracts a clean single-line plain-text preview from an Outbox markdown body. */

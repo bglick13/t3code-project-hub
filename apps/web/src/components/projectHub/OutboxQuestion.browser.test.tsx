@@ -15,7 +15,12 @@ import "../../index.css";
 const ENV_ID = EnvironmentId.make("env-questions");
 const answerSpy = vi.fn();
 const dismissSpy = vi.fn();
-const permission = vi.hoisted(() => ({ canAnswer: true, canDismiss: true }));
+const grantReviewRoundSpy = vi.fn();
+const permission = vi.hoisted(() => ({
+  canAnswer: true,
+  canDismiss: true,
+  canGrantReviewRound: true,
+}));
 const nextAnswerResult = vi.hoisted(() => ({
   current: null as
     | { readonly _tag: "Success"; readonly value: unknown }
@@ -42,6 +47,11 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "dismiss",
         permissionAtom: () => (permission.canDismiss ? allow : deny),
       } as never,
+      projectHubGrantReviewRound: {
+        ...actual.serverEnvironment.projectHubGrantReviewRound,
+        __mockKind: "grantReviewRound",
+        permissionAtom: () => (permission.canGrantReviewRound ? allow : deny),
+      } as never,
     },
   };
 });
@@ -50,6 +60,10 @@ vi.mock(import("../../state/use-atom-command"), () => ({
   useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
     if (cmd?.__mockKind === "dismiss") {
       dismissSpy(payload);
+      return { _tag: "Success" as const, value: {} };
+    }
+    if (cmd?.__mockKind === "grantReviewRound") {
+      grantReviewRoundSpy(payload);
       return { _tag: "Success" as const, value: {} };
     }
     answerSpy(payload);
@@ -488,4 +502,106 @@ it("bounds banner height in a 240x260 pane so chat stays visible and wraps long 
   const bodyEl = page.getByText(longUnbrokenBody).element() as HTMLElement;
   expect(bodyEl.scrollWidth).toBeLessThanOrEqual(bodyEl.clientWidth);
   expect(chatArea.getBoundingClientRect().height).toBeGreaterThan(100);
+});
+
+it("renders +1 review round in CoordinatorOutboxQuestions for a capped related task", async () => {
+  grantReviewRoundSpy.mockClear();
+  permission.canGrantReviewRound = true;
+  const projectId = ProjectId.make("proj-questions");
+  const cappedTask = {
+    id: "task-capped-banner",
+    projectId,
+    channelId: "chan-1",
+    seq: 241,
+    title: "Review capped banner task",
+    description: "",
+    status: "claimed" as const,
+    priority: 1,
+    labels: [],
+    dependsOn: [],
+    claimedByThreadId: null,
+    leaseExpiresAt: null,
+    resultSummary: null,
+    resultArtifactIds: [],
+    linkedPrUrl: null,
+    linkedBranch: null,
+    targetEnvironmentId: null,
+    reviewRound: 2,
+    reviewBonusRounds: 0,
+    createdByThreadId: null,
+    createdAt: "2026-12-11T10:00:00.000Z",
+    updatedAt: "2026-12-11T10:00:00.000Z",
+    completedAt: null,
+  };
+  await using screen = await render(
+    <CoordinatorOutboxQuestions
+      environmentId={ENV_ID}
+      outbox={[question({ relatedTaskId: cappedTask.id })]}
+      snapshot={{
+        config: { reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true } } as never,
+        tasks: [cappedTask],
+        supportsReviewRoundGrant: true,
+      }}
+    />,
+  );
+
+  await page.getByRole("button", { name: "+1 review round" }).click();
+  expect(grantReviewRoundSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId,
+      taskId: cappedTask.id,
+      rounds: 1,
+    },
+  });
+  expect(screen.container).toBeTruthy();
+});
+
+it("hides +1 review round in CoordinatorOutboxQuestions when grant permission is denied", async () => {
+  permission.canGrantReviewRound = false;
+  try {
+    const projectId = ProjectId.make("proj-questions");
+    const cappedTask = {
+      id: "task-capped-denied",
+      projectId,
+      channelId: "chan-1",
+      seq: 241,
+      title: "Review capped banner task (denied)",
+      description: "",
+      status: "claimed" as const,
+      priority: 1,
+      labels: [],
+      dependsOn: [],
+      claimedByThreadId: null,
+      leaseExpiresAt: null,
+      resultSummary: null,
+      resultArtifactIds: [],
+      linkedPrUrl: null,
+      linkedBranch: null,
+      targetEnvironmentId: null,
+      reviewRound: 2,
+      reviewBonusRounds: 0,
+      createdByThreadId: null,
+      createdAt: "2026-12-11T10:00:00.000Z",
+      updatedAt: "2026-12-11T10:00:00.000Z",
+      completedAt: null,
+    };
+    await using _screen = await render(
+      <CoordinatorOutboxQuestions
+        environmentId={ENV_ID}
+        outbox={[question({ relatedTaskId: cappedTask.id })]}
+        snapshot={{
+          config: { reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: true } } as never,
+          tasks: [cappedTask],
+          supportsReviewRoundGrant: true,
+        }}
+      />,
+    );
+
+    await expect
+      .element(page.getByRole("button", { name: "+1 review round" }))
+      .not.toBeInTheDocument();
+  } finally {
+    permission.canGrantReviewRound = true;
+  }
 });

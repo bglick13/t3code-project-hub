@@ -15206,5 +15206,7 @@
   "178e0f62e7514791": "View all",
   "fbf32036a7486321": ["Open task in review: ", ["title"]],
   "70d8463b5e29aa03": ["Open task in progress: ", ["title"]],
-  "7b91da4f4b25fe5c": ["Open scheduled automations: ", ["title"]]
+  "7b91da4f4b25fe5c": ["Open scheduled automations: ", ["title"]],
+  "e671ae6616a998cc": "Granting…",
+  "bf5dba0be4b9a1ed": "+1 review round"
 }

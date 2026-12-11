@@ -20,9 +20,12 @@ const PROJECT_ID = ProjectId.make("proj-overview-batch3");
 const updateConfigSpy = vi.fn();
 const disableHubSpy = vi.fn();
 const markAllReadSpy = vi.fn();
+const grantReviewRoundSpy = vi.fn();
 const confirmSpy = vi.fn();
 const mockSettingsState = vi.hoisted(() => ({
   canUpdateConfig: true,
+  canGrantReviewRound: true,
+  grantReviewRoundHandler: null as ((payload: unknown) => Promise<unknown>) | null,
   serverConfig: null as ServerConfig | null,
 }));
 
@@ -220,6 +223,7 @@ vi.mock("../../state/query", () => ({
 vi.mock("../../state/server", () => {
   const allow = Atom.make(true);
   const updatePerm = () => Atom.make(() => mockSettingsState.canUpdateConfig);
+  const grantReviewPerm = () => Atom.make(() => mockSettingsState.canGrantReviewRound);
   return {
     serverEnvironment: {
       projectHubUpdateConfig: { __mockKind: "updateConfig", permissionAtom: updatePerm },
@@ -228,6 +232,10 @@ vi.mock("../../state/server", () => {
       projectHubOutboxMarkRead: { __mockKind: "markRead", permissionAtom: () => allow },
       projectHubOutboxMarkAllRead: { __mockKind: "markAllRead", permissionAtom: () => allow },
       projectHubOutboxDismiss: { __mockKind: "dismiss", permissionAtom: () => allow },
+      projectHubGrantReviewRound: {
+        __mockKind: "grantReviewRound",
+        permissionAtom: grantReviewPerm,
+      },
     },
   };
 });
@@ -238,6 +246,13 @@ vi.mock("../../state/use-atom-command", () => ({
     if (cmd?.__mockKind === "markAllRead") {
       markAllReadSpy(payload);
       return { _tag: "Success" as const, value: { markedCount: 1 } };
+    }
+    if (cmd?.__mockKind === "grantReviewRound") {
+      grantReviewRoundSpy(payload);
+      if (mockSettingsState.grantReviewRoundHandler !== null) {
+        return await mockSettingsState.grantReviewRoundHandler(payload);
+      }
+      return { _tag: "Success" as const, value: {} };
     }
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -1041,6 +1056,286 @@ it("omits empty pulse sections when idle, hides pulse when unread exists, and ke
     expect(markAllBtn).toBeDefined();
     expect(markAllBtn.parentElement).not.toBe(narrowUnreadBtn.parentElement);
   } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("renders +1 review round chip on a capped Outbox card on mobile and invokes projectHubGrantReviewRound", async () => {
+  grantReviewRoundSpy.mockClear();
+  const base = makeSnapshot();
+  const cappedTask = {
+    id: "mobile-task-capped-241",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    seq: 241,
+    title: "Mobile capped review task",
+    description: "",
+    status: "claimed" as const,
+    priority: 1,
+    labels: [],
+    dependsOn: [],
+    claimedByThreadId: null,
+    leaseExpiresAt: null,
+    resultSummary: null,
+    resultArtifactIds: [],
+    linkedPrUrl: null,
+    linkedBranch: null,
+    targetEnvironmentId: null,
+    reviewRound: 2,
+    reviewBonusRounds: 0,
+    createdByThreadId: null,
+    createdAt: "2026-12-11T10:00:00.000Z",
+    updatedAt: "2026-12-11T10:00:00.000Z",
+    completedAt: null,
+  };
+  const cappedSnapshot: ProjectHubSnapshot = {
+    ...base,
+    supportsReviewRoundGrant: true,
+    tasks: [cappedTask],
+    outbox: [
+      {
+        id: "mobile-outbox-cap-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Review cap reached for #241",
+        body: "Grant one more round to verify the blocker fix.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: cappedTask.id,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-12-11T11:00:00.000Z",
+        deliveredAt: "2026-12-11T11:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={cappedSnapshot}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const grantBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "+1 review round",
+    );
+    expect(grantBtn).toBeDefined();
+
+    await act(async () => {
+      grantBtn!.click();
+    });
+    expect(grantReviewRoundSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        taskId: cappedTask.id,
+        rounds: 1,
+      },
+    });
+
+    // Rerender with reviewBonusRounds: 1 -> button disappears.
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={{
+            ...cappedSnapshot,
+            tasks: [{ ...cappedTask, reviewBonusRounds: 1 }],
+          }}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    const afterGrantBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "+1 review round",
+    );
+    expect(afterGrantBtn).toBeUndefined();
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides +1 review round on mobile when grant permission is denied and tracks overlapping grants per task", async () => {
+  grantReviewRoundSpy.mockClear();
+  const base = makeSnapshot();
+  const makeCappedTask = (id: string, seq: number, title: string) => ({
+    id,
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    seq,
+    title,
+    description: "",
+    status: "claimed" as const,
+    priority: 1,
+    labels: [],
+    dependsOn: [],
+    claimedByThreadId: null,
+    leaseExpiresAt: null,
+    resultSummary: null,
+    resultArtifactIds: [],
+    linkedPrUrl: null,
+    linkedBranch: null,
+    targetEnvironmentId: null,
+    reviewRound: 2,
+    reviewBonusRounds: 0,
+    createdByThreadId: null,
+    createdAt: "2026-12-11T10:00:00.000Z",
+    updatedAt: "2026-12-11T10:00:00.000Z",
+    completedAt: null,
+  });
+  const taskA = makeCappedTask("mobile-overlap-a", 241, "Mobile capped A");
+  const taskB = makeCappedTask("mobile-overlap-b", 242, "Mobile capped B");
+  const snapshotWithTwoCapped: ProjectHubSnapshot = {
+    ...base,
+    supportsReviewRoundGrant: true,
+    tasks: [taskA, taskB],
+    outbox: [
+      {
+        id: "mobile-outbox-overlap-a",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Review cap reached for #241",
+        body: "Grant one more round for A.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: taskA.id,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-12-11T11:01:00.000Z",
+        deliveredAt: "2026-12-11T11:01:00.000Z",
+        readAt: null,
+      },
+      {
+        id: "mobile-outbox-overlap-b",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Review cap reached for #242",
+        body: "Grant one more round for B.",
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: taskB.id,
+        relatedArtifactId: null,
+        status: "delivered",
+        answer: null,
+        createdAt: "2026-12-11T11:00:00.000Z",
+        deliveredAt: "2026-12-11T11:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const container = document.createElement("div");
+  const root = createRoot(container);
+
+  try {
+    // 1. Denied grant permission hides +1 review round chips.
+    mockSettingsState.canGrantReviewRound = false;
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithTwoCapped}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+    const deniedBtns = Array.from(container.querySelectorAll("button")).filter(
+      (btn) => btn.textContent === "+1 review round",
+    );
+    expect(deniedBtns).toHaveLength(0);
+
+    // 2. Overlapping grants for Task A and Task B maintain independent busy state.
+    mockSettingsState.canGrantReviewRound = true;
+    const resolvers = new Map<string, () => void>();
+    mockSettingsState.grantReviewRoundHandler = (payload) => {
+      const taskId = (payload as { readonly input: { readonly taskId: string } }).input.taskId;
+      return new Promise((resolve) => {
+        resolvers.set(taskId, () => resolve({ _tag: "Success" as const, value: {} }));
+      });
+    };
+
+    await act(async () => {
+      root.render(
+        <ProjectHubOverviewTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithTwoCapped}
+          onOpenThread={() => {}}
+          onOpenArtifact={() => {}}
+        />,
+      );
+    });
+
+    const getGrantButtons = () =>
+      Array.from(container.querySelectorAll("button")).filter(
+        (btn) => btn.textContent === "+1 review round" || btn.textContent === "Granting…",
+      );
+    expect(getGrantButtons()).toHaveLength(2);
+
+    await act(async () => {
+      getGrantButtons()[0]!.click();
+    });
+    expect(
+      getGrantButtons().map((btn) => ({ text: btn.textContent, disabled: btn.disabled })),
+    ).toEqual([
+      { text: "Granting…", disabled: true },
+      { text: "+1 review round", disabled: false },
+    ]);
+
+    await act(async () => {
+      getGrantButtons()[1]!.click();
+    });
+    expect(
+      getGrantButtons().map((btn) => ({ text: btn.textContent, disabled: btn.disabled })),
+    ).toEqual([
+      { text: "Granting…", disabled: true },
+      { text: "Granting…", disabled: true },
+    ]);
+
+    // Resolving Task A clears only Task A; Task B remains disabled and Granting….
+    await act(async () => {
+      resolvers.get(taskA.id)!();
+    });
+    expect(
+      getGrantButtons().map((btn) => ({ text: btn.textContent, disabled: btn.disabled })),
+    ).toEqual([
+      { text: "+1 review round", disabled: false },
+      { text: "Granting…", disabled: true },
+    ]);
+
+    await act(async () => {
+      resolvers.get(taskB.id)!();
+    });
+    expect(
+      getGrantButtons().map((btn) => ({ text: btn.textContent, disabled: btn.disabled })),
+    ).toEqual([
+      { text: "+1 review round", disabled: false },
+      { text: "+1 review round", disabled: false },
+    ]);
+  } finally {
+    mockSettingsState.canGrantReviewRound = true;
+    mockSettingsState.grantReviewRoundHandler = null;
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }

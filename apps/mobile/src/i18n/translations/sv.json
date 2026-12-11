@@ -15271,5 +15271,7 @@
   "178e0f62e7514791": "Visa alla",
   "fbf32036a7486321": ["Öppna uppgift under granskning: ", ["title"]],
   "70d8463b5e29aa03": ["Öppna pågående uppgift: ", ["title"]],
-  "7b91da4f4b25fe5c": ["Öppna schemalagda automatiseringar: ", ["title"]]
+  "7b91da4f4b25fe5c": ["Öppna schemalagda automatiseringar: ", ["title"]],
+  "e671ae6616a998cc": "Beviljar…",
+  "bf5dba0be4b9a1ed": "+1 granskningsrunda"
 }

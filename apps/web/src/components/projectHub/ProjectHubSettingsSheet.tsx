@@ -3,8 +3,10 @@ import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
+  MAX_PROJECT_HUB_REVIEW_ROUNDS,
   type EnvironmentId,
   type ModelSelection,
   type ProjectBoardTaskDisplayStatus,
@@ -111,6 +113,16 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
 
 const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
 
+function parseBoundedReviewRounds(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_PROJECT_HUB_REVIEW_ROUNDS) {
+    return null;
+  }
+  return parsed;
+}
+
 export function ProjectHubSettingsSheet({
   open,
   onOpenChange,
@@ -173,6 +185,28 @@ export function ProjectHubSettingsSheet({
     setSyncedGoal(serverGoal);
     setGoalDraft(serverGoal);
   }
+
+  const serverReviewPolicy = config?.reviewPolicy ?? DEFAULT_PROJECT_HUB_REVIEW_POLICY;
+  const serverReviewPolicyKey = `${serverReviewPolicy.maxRounds}:${serverReviewPolicy.escalateUnresolvedP1}`;
+  const [syncedReviewPolicyKey, setSyncedReviewPolicyKey] = useState(serverReviewPolicyKey);
+  const [maxReviewRoundsDraft, setMaxReviewRoundsDraft] = useState(
+    String(serverReviewPolicy.maxRounds),
+  );
+  const [escalateUnresolvedP1, setEscalateUnresolvedP1] = useState(
+    serverReviewPolicy.escalateUnresolvedP1,
+  );
+  const [savingReviewPolicy, setSavingReviewPolicy] = useState(false);
+  if (syncedReviewPolicyKey !== serverReviewPolicyKey) {
+    setSyncedReviewPolicyKey(serverReviewPolicyKey);
+    setMaxReviewRoundsDraft(String(serverReviewPolicy.maxRounds));
+    setEscalateUnresolvedP1(serverReviewPolicy.escalateUnresolvedP1);
+  }
+  const parsedMaxReviewRounds = parseBoundedReviewRounds(maxReviewRoundsDraft);
+  const reviewPolicyDirty =
+    parsedMaxReviewRounds !== null
+      ? parsedMaxReviewRounds !== serverReviewPolicy.maxRounds ||
+        escalateUnresolvedP1 !== serverReviewPolicy.escalateUnresolvedP1
+      : true;
 
   const [syncedAttentionKey, setSyncedAttentionKey] = useState(serverAttentionKey);
   const [quietHoursBaseline, setQuietHoursBaseline] = useState<ProjectHubQuietHours | null>(
@@ -379,6 +413,34 @@ export function ProjectHubSettingsSheet({
       toastManager.add({
         type: "error",
         title: gt`Failed to update goal`,
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSaveReviewPolicy = async () => {
+    if (!config || !canUpdateConfig || parsedMaxReviewRounds === null) return;
+    setSavingReviewPolicy(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        reviewPolicy: {
+          maxRounds: parsedMaxReviewRounds,
+          escalateUnresolvedP1,
+        },
+      },
+    });
+    setSavingReviewPolicy(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt`Review policy saved`,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to save review policy`,
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1225,6 +1287,98 @@ export function ProjectHubSettingsSheet({
                     );
                   })}
                 </div>
+              </section>
+
+              <section
+                aria-label={gt`Review policy`}
+                data-overview-section="review-policy"
+                className="flex flex-col gap-3 py-4"
+              >
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-foreground">
+                      <T>Review policy</T>
+                    </h3>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {gt({
+                        context: "review policy max rounds badge",
+                      })`Max ${{ max: serverReviewPolicy.maxRounds }}`}
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    <T>
+                      Caps automated review rounds per task or PR and marks the final round for
+                      blocker verification only.
+                    </T>
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  <label
+                    htmlFor="hub-settings-max-review-rounds"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    <T>Max review rounds</T>
+                  </label>
+                  <Input
+                    id="hub-settings-max-review-rounds"
+                    size="sm"
+                    type="number"
+                    min={1}
+                    max={MAX_PROJECT_HUB_REVIEW_ROUNDS}
+                    value={maxReviewRoundsDraft}
+                    disabled={savingReviewPolicy || !canUpdateConfig || config === null}
+                    onChange={(event) => setMaxReviewRoundsDraft(event.target.value)}
+                    aria-label={gt`Max review rounds`}
+                  />
+                  {parsedMaxReviewRounds === null ? (
+                    <p className="text-xs text-destructive-foreground">
+                      <T>
+                        Enter a whole number between 1 and{" "}
+                        <Var>{MAX_PROJECT_HUB_REVIEW_ROUNDS}</Var>.
+                      </T>
+                    </p>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <label
+                      htmlFor="hub-settings-escalate-unresolved-p1"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      <T>Escalate unresolved P1</T>
+                    </label>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Send an attention Outbox alert if P0/P1 blockers remain at the cap.</T>
+                    </span>
+                  </div>
+                  <Switch
+                    id="hub-settings-escalate-unresolved-p1"
+                    checked={escalateUnresolvedP1}
+                    disabled={savingReviewPolicy || !canUpdateConfig || config === null}
+                    onCheckedChange={(checked) => setEscalateUnresolvedP1(Boolean(checked))}
+                    aria-label={gt`Escalate unresolved P1`}
+                  />
+                </div>
+
+                {reviewPolicyDirty || savingReviewPolicy ? (
+                  <div className="flex justify-end">
+                    <Button
+                      size="xs"
+                      disabled={
+                        !reviewPolicyDirty ||
+                        parsedMaxReviewRounds === null ||
+                        savingReviewPolicy ||
+                        !canUpdateConfig ||
+                        config === null
+                      }
+                      onClick={() => void handleSaveReviewPolicy()}
+                    >
+                      {savingReviewPolicy ? <T>Saving...</T> : <T>Save Review Policy</T>}
+                    </Button>
+                  </div>
+                ) : null}
               </section>
 
               {supportsProjectHubFederation ? (
