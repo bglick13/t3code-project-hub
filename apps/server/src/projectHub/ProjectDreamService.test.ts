@@ -4098,3 +4098,176 @@ it.effect(
       }).pipe(Effect.provide(testLayer(executor)));
     }),
 );
+
+it.effect(
+  "T244-R2-1: oversized multibyte first episodic entry and heavily escaped artifact chunk fit strictly within DREAM_INPUT_PAGE_MAX_BYTES",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      // 20,000 Japanese characters = 60,000 UTF-8 bytes (> 32,000-byte page cap).
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-12-06.md",
+        content: "日".repeat(20_000),
+        actorKind: "worker",
+      });
+      // Artifact with heavy JSON escaping: 20,000 quote chars serialize to > 40,000 bytes.
+      const escapedBody = `"`.repeat(10_000) + "MIDDLE_MARKER" + `"`.repeat(10_000);
+      yield* artifacts.publish({
+        projectId,
+        slug: "escaped-artifact",
+        title: "Escaped Artifact",
+        kind: "markdown",
+        mimeType: "text/markdown",
+        content: escapedBody,
+      });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const collectedInputs: Array<{ readonly kind: string; readonly content: string }> = [];
+      let rem = 1;
+      for (let guard = 0; guard < 15 && rem > 0; guard += 1) {
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id });
+        const serializedBytes = Buffer.byteLength(JSON.stringify(page), "utf8");
+        expect(serializedBytes).toBeLessThanOrEqual(
+          ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES + 256,
+        );
+        collectedInputs.push(...page.inputs);
+        rem = page.remaining;
+      }
+      expect(rem).toBe(0);
+      const episodicEntry = collectedInputs.find((entry) => entry.kind === "episodic");
+      expect(episodicEntry?.content).toContain(
+        "project_memory read relPath=episodic/2026-12-06.md",
+      );
+      const artifactCombined = collectedInputs
+        .filter((entry) => entry.kind === "artifact")
+        .map((entry) => entry.content)
+        .join("");
+      expect(artifactCombined).toContain("MIDDLE_MARKER");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T244-R2-2: marking pass 1 brief read does not hide pass 2 partial edit and failure reason in Outbox",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams } = yield* setup();
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      for (const [idx, ch] of (["M", "N"] as const).entries()) {
+        yield* TestClock.adjust("1 second");
+        yield* artifacts.publish({
+          projectId,
+          slug: `read-brief-${idx + 1}`,
+          title: `Read Brief ${idx + 1}`,
+          kind: "markdown",
+          mimeType: "text/markdown",
+          content: ch.repeat(180_000),
+        });
+      }
+
+      const pass1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      let rem = 1;
+      for (let guard = 0; guard < 30 && rem > 0; guard += 1) {
+        rem = (yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id })).remaining;
+      }
+      yield* memory.write({
+        projectId,
+        relPath: "topics/read-pass1.md",
+        content: "# Pass 1\n",
+        actorKind: "dream",
+        dreamRunId: pass1.id,
+      });
+      const pass1Done = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: pass1.id,
+        summary: "Pass 1 read before pass 2.",
+      });
+      const pass1BriefId = pass1Done.diagnostics?.briefOutboxMessageId;
+      expect(pass1BriefId).toBeTruthy();
+      yield* outbox.markRead(projectId, pass1BriefId!);
+
+      const [pass2] = yield* dreams.processQueuedDreamsForProject(projectId);
+      expect(pass2).toBeDefined();
+      yield* memory.write({
+        projectId,
+        relPath: "topics/read-pass2.md",
+        content: "# Pass 2 partial\n",
+        actorKind: "dream",
+        dreamRunId: pass2!.id,
+      });
+      worker.state.settled.add(pass2!.threadId!);
+      const [settled] = yield* dreams.settleDreamWorkers();
+      expect(settled?.status).toBe("partial");
+
+      const allBriefs = yield* outbox.list(projectId, 20);
+      const pass2Brief = allBriefs.find((m) => m.dedupeKey === `dream:brief:${pass2!.id}`);
+      expect(pass2Brief).toBeDefined();
+      expect(pass2Brief?.body).toContain("topics/read-pass2.md");
+      expect(pass2Brief?.body).toContain("Continuation pass 2 failed:");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T244-R2-3: continuation enqueue failure does not publish an Outbox brief promising a missing pass",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams } = yield* setup();
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const totalInputs = ProjectDreamService.DREAM_MAX_INPUTS_PER_RUN + 5;
+      for (let i = 1; i <= totalInputs; i += 1) {
+        yield* memory.write({
+          projectId,
+          relPath: `episodic/2026-12-07-item-${String(i).padStart(3, "0")}.md`,
+          content: `# Enqueue fail item ${i}\n`,
+          actorKind: "worker",
+        });
+        yield* TestClock.adjust("1 second");
+      }
+
+      const pass1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      let page = yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id, limit: 40 });
+      while (!page.capReached && page.inputs.length > 0) {
+        page = yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id, limit: 40 });
+      }
+      yield* memory.write({
+        projectId,
+        relPath: "topics/enqueue-fail.md",
+        content: "# Edited before enqueue fail\n",
+        actorKind: "dream",
+        dreamRunId: pass1.id,
+      });
+
+      // Inject a SQLite trigger failure specifically on queued continuation inserts.
+      yield* db.sql.unsafe(`
+        CREATE TRIGGER fail_queued_dream_insert
+        BEFORE INSERT ON hub_dream_runs
+        WHEN NEW.status = 'queued'
+        BEGIN
+          SELECT RAISE(ABORT, 'injected continuation insert failure');
+        END;
+      `);
+
+      const finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: pass1.id,
+        summary: "Pass 1 with failed enqueue.",
+      });
+      expect(finished.diagnostics?.queuedContinuationRunId).toBeUndefined();
+      expect(finished.summary).toContain("left for the next dream.");
+      expect(finished.summary).not.toContain("queued continuation pass");
+
+      const briefs = yield* outbox.list(projectId, 20);
+      expect(briefs).toHaveLength(1);
+      expect(briefs[0]?.body).toContain("left for the next dream.");
+      expect(briefs[0]?.body).not.toContain("queued continuation pass");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
