@@ -7159,8 +7159,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 : CODEX_T3_MCP_SERVER;
               return payload.serverName === expectedServer;
             })();
-            const isScopedSession =
-              mcpSession?.allowedTools !== undefined && mcpSession.allowedTools.size > 0;
+            const isScopedSession = mcpSession?.allowedTools !== undefined;
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
             if (isScopedSession) {

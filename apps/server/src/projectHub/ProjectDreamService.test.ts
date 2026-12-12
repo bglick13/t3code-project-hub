@@ -1009,7 +1009,7 @@ it.effect(
       const fullRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       const receivedChunks: Array<string> = [];
       let remaining = 1;
-      for (let guard = 0; guard < 10 && remaining > 0; guard += 1) {
+      for (let guard = 0; guard < 20 && remaining > 0; guard += 1) {
         const page = yield* dreams.dreamInputs({ projectId, dreamRunId: fullRun.id });
         for (const item of page.inputs) {
           receivedChunks.push(item.content);
@@ -1044,7 +1044,7 @@ it.effect(
       const budgetRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       const budgetChunks: Array<string> = [];
       let budgetRemaining = 1;
-      for (let guard = 0; guard < 10 && budgetRemaining > 0; guard += 1) {
+      for (let guard = 0; guard < 20 && budgetRemaining > 0; guard += 1) {
         const page = yield* dreams.dreamInputs({ projectId, dreamRunId: budgetRun.id });
         for (const item of page.inputs) {
           budgetChunks.push(item.content);
@@ -1089,7 +1089,7 @@ it.effect(
       const v2Run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       const v2Chunks: Array<string> = [];
       let v2Remaining = 1;
-      for (let guard = 0; guard < 10 && v2Remaining > 0; guard += 1) {
+      for (let guard = 0; guard < 20 && v2Remaining > 0; guard += 1) {
         const page = yield* dreams.dreamInputs({ projectId, dreamRunId: v2Run.id });
         for (const item of page.inputs) {
           expect(item.id).toBe(oversized.artifact.id);
@@ -2909,7 +2909,7 @@ it.effect(
       const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       const deliveredChunks: Array<string> = [];
       let remaining = 1;
-      for (let guard = 0; guard < 10 && remaining > 0; guard += 1) {
+      for (let guard = 0; guard < 20 && remaining > 0; guard += 1) {
         const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id });
         for (const item of page.inputs) {
           expect(item.id).toBe(published.artifact.id);
@@ -3438,11 +3438,29 @@ it.effect(
         });
       }
 
+      expect(ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES).toBe(32_000);
       const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       const seenItems: Array<{ readonly id: string; readonly content: string }> = [];
       let remaining = 1;
       for (let guard = 0; guard < 20 && remaining > 0; guard += 1) {
         const page = yield* dreams.dreamInputs({ projectId, dreamRunId: run.id });
+        const serializedPageBytes = Buffer.byteLength(
+          JSON.stringify({
+            inputs: page.inputs,
+            remaining: page.remaining,
+            capReached: page.capReached,
+            page: {
+              offset: page.offset,
+              limit: ProjectDreamService.DREAM_INPUT_PAGE_SIZE,
+              totalLines: page.inputs.length,
+              nextOffset: page.remaining > 0 && !page.capReached ? page.nextOffset : null,
+            },
+          }),
+          "utf8",
+        );
+        expect(serializedPageBytes).toBeLessThanOrEqual(
+          ProjectDreamService.DREAM_INPUT_PAGE_MAX_BYTES,
+        );
         for (const item of page.inputs) {
           seenItems.push({ id: item.id, content: item.content });
         }
@@ -3492,7 +3510,7 @@ it.effect(
         yield* TestClock.adjust("1 second");
       }
 
-      // Pass 1: hits DREAM_MAX_INPUTS_PER_RUN, edits memory, finishes -> auto-queues pass 2 with no premature brief.
+      // Pass 1: hits DREAM_MAX_INPUTS_PER_RUN, edits memory, finishes -> publishes brief durably right away and queues pass 2.
       const pass1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
       let page = yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id, limit: 40 });
       while (!page.capReached && page.inputs.length > 0) {
@@ -3511,8 +3529,11 @@ it.effect(
         summary: "Consolidated first batch.",
       });
       expect(pass1Done.diagnostics?.remainingInputCount).toBe(10);
-      expect(pass1Done.diagnostics?.briefOutboxMessageId).toBeNull();
-      expect(yield* outbox.list(projectId, 20)).toHaveLength(0);
+      expect(pass1Done.diagnostics?.briefOutboxMessageId).not.toBeNull();
+      const pass1Briefs = yield* outbox.list(projectId, 20);
+      expect(pass1Briefs).toHaveLength(1);
+      expect(pass1Briefs[0]?.dedupeKey).toBe(`dream:brief:${pass1.id}`);
+      expect(pass1Briefs[0]?.body).toContain("Consolidated first batch.");
 
       // Pass 2 starts automatically from the queued continuation row and drains the remaining 10 items.
       const [pass2] = yield* dreams.processQueuedDreamsForProject(projectId);
@@ -3536,14 +3557,17 @@ it.effect(
         summary: "Consolidated remaining 10 items.",
       });
       expect(pass2Done.diagnostics?.remainingInputCount).toBe(0);
-      expect(pass2Done.diagnostics?.briefOutboxMessageId).not.toBeNull();
+      expect(pass2Done.diagnostics?.briefOutboxMessageId).toBe(
+        pass1Done.diagnostics?.briefOutboxMessageId,
+      );
 
-      // Exactly one coalesced Outbox brief covering both passes, and no extra queued continuation.
+      // Still one single Outbox brief, updated in place with both passes, and no extra queued continuation.
       const briefs = yield* outbox.list(projectId, 20);
       expect(briefs).toHaveLength(1);
       expect(briefs[0]?.dedupeKey).toBe(`dream:brief:${pass1.id}`);
       expect(briefs[0]?.body).toContain("Consolidated first batch.");
       expect(briefs[0]?.body).toContain("Consolidated remaining 10 items.");
+      expect(briefs[0]?.body).not.toContain("queued continuation pass");
       expect(briefs[0]?.body).toContain("topics/pass-1.md");
       expect(briefs[0]?.body).toContain("topics/pass-2.md");
       expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
@@ -3593,7 +3617,7 @@ it.effect(
       const drainOnePass = (dreamRunId: string) =>
         Effect.gen(function* () {
           let rem = 1;
-          for (let guard = 0; guard < 12 && rem > 0; guard += 1) {
+          for (let guard = 0; guard < 30 && rem > 0; guard += 1) {
             const p = yield* dreams.dreamInputs({ projectId, dreamRunId });
             rem = p.remaining;
           }
@@ -3714,4 +3738,363 @@ it.effect(
       expect(finished.summary).toContain("over its 20000-byte budget");
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
+);
+
+it.effect(
+  "T244-R1-1: restarting ProjectDreamService with pass 2/3 queued preserves continuationPass cap and chainRootRunId",
+  () =>
+    Effect.gen(function* () {
+      const sharedRootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-restart-"));
+      const layerFor = (executor: ProjectDreamService.ProjectDreamExecutorPort) => {
+        const dbLayer = ProjectHubDb.layerAtDir(sharedRootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const memoryLayer = ProjectMemoryService.layer.pipe(Layer.provideMerge(configLayer));
+        const artifactLayer = ProjectArtifactService.layer.pipe(Layer.provideMerge(configLayer));
+        const boardLayer = ProjectBoardService.layer.pipe(Layer.provideMerge(configLayer));
+        const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(inboxLayer));
+        const coreLayer = Layer.mergeAll(
+          dbLayer,
+          configLayer,
+          inboxLayer,
+          memoryLayer,
+          artifactLayer,
+          boardLayer,
+          outboxLayer,
+        );
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              coreLayer,
+              Layer.succeed(ProjectDreamService.ProjectDreamExecutor, executor),
+            ),
+          ),
+        );
+        return dreamLayer.pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+      };
+      const projectId = ProjectId.make("proj-dream");
+
+      const drainPass = Effect.fn("test.drainPass")(function* (dreamRunId: string) {
+        const dreams = yield* ProjectDreamService.ProjectDreamService;
+        let rem = 1;
+        for (let guard = 0; guard < 30 && rem > 0; guard += 1) {
+          const p = yield* dreams.dreamInputs({ projectId, dreamRunId });
+          rem = p.remaining;
+        }
+      });
+
+      // Instance 1: seed 4x 180 KB artifacts (1 per 256 KB pass), run pass 1 -> queues pass 2.
+      const worker1 = makeWorker();
+      const pass1Id = yield* Effect.gen(function* () {
+        yield* TestClock.setTime(NOW);
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const dreams = yield* ProjectDreamService.ProjectDreamService;
+        yield* configService.upsert({
+          projectId,
+          enabled: true,
+          goal: "Survive restarts cleanly",
+          coordinatorModelSelection: null,
+          dreamConfig: { enabled: true, modelSelection: MODEL },
+        });
+        yield* memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: "# Memory\n",
+          actorKind: "system",
+        });
+        for (const [idx, ch] of (["A", "B", "C", "D"] as const).entries()) {
+          yield* TestClock.adjust("1 second");
+          yield* artifacts.publish({
+            projectId,
+            slug: `restart-burst-${idx + 1}`,
+            title: `Restart Burst ${idx + 1}`,
+            kind: "markdown",
+            mimeType: "text/markdown",
+            content: ch.repeat(180_000),
+          });
+        }
+        const p1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        yield* drainPass(p1.id);
+        yield* memory.write({
+          projectId,
+          relPath: "topics/restart-p1.md",
+          content: "# Pass 1\n",
+          actorKind: "dream",
+          dreamRunId: p1.id,
+        });
+        const p1Done = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: p1.id,
+          summary: "Restart pass 1.",
+        });
+        expect(p1Done.diagnostics?.continuationPass).toBe(1);
+        expect(p1Done.diagnostics?.chainRootRunId).toBe(p1.id);
+        expect(p1Done.diagnostics?.queuedContinuationRunId).toBeDefined();
+        return p1.id;
+      }).pipe(Effect.provide(layerFor(worker1.executor)));
+
+      // Instance 2 (fresh service against same SQLite DB): claims pass 2 -> queues pass 3.
+      const worker2 = makeWorker();
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(NOW + 10_000);
+        const dreams = yield* ProjectDreamService.ProjectDreamService;
+        const [p2] = yield* dreams.processQueuedDreamsForProject(projectId);
+        expect(p2).toBeDefined();
+        expect(worker2.state.prompts[0]).toContain(
+          `Continuation pass 2 of ${ProjectDreamService.MAX_DREAM_CONTINUATION_PASSES}`,
+        );
+        yield* drainPass(p2!.id);
+        const p2Done = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: p2!.id,
+          summary: "Restart pass 2.",
+        });
+        expect(p2Done.diagnostics?.continuationPass).toBe(2);
+        expect(p2Done.diagnostics?.chainRootRunId).toBe(pass1Id);
+        expect(p2Done.diagnostics?.queuedContinuationRunId).toBeDefined();
+      }).pipe(Effect.provide(layerFor(worker2.executor)));
+
+      // Instance 3 (another fresh restart): claims pass 3 -> stops at cap (no pass 4!) and updates single brief.
+      const worker3 = makeWorker();
+      yield* Effect.gen(function* () {
+        yield* TestClock.setTime(NOW + 20_000);
+        const dreams = yield* ProjectDreamService.ProjectDreamService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const [p3] = yield* dreams.processQueuedDreamsForProject(projectId);
+        expect(p3).toBeDefined();
+        expect(worker3.state.prompts[0]).toContain(
+          `Continuation pass 3 of ${ProjectDreamService.MAX_DREAM_CONTINUATION_PASSES}`,
+        );
+        yield* drainPass(p3!.id);
+        const p3Done = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: p3!.id,
+          summary: "Restart pass 3.",
+        });
+        expect(p3Done.diagnostics?.continuationPass).toBe(3);
+        expect(p3Done.diagnostics?.chainRootRunId).toBe(pass1Id);
+        expect(p3Done.diagnostics?.queuedContinuationRunId).toBeUndefined();
+        expect(p3Done.diagnostics?.remainingInputCount).toBe(1);
+        expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
+        const briefs = yield* outbox.list(projectId, 20);
+        expect(briefs).toHaveLength(1);
+        expect(briefs[0]?.dedupeKey).toBe(`dream:brief:${pass1Id}`);
+        expect(briefs[0]?.body).toContain("Restart pass 1.");
+        expect(briefs[0]?.body).toContain("Restart pass 2.");
+        expect(briefs[0]?.body).toContain("Restart pass 3.");
+        expect(briefs[0]?.body).toContain("topics/restart-p1.md");
+      }).pipe(Effect.provide(layerFor(worker3.executor)));
+    }),
+);
+
+it.effect(
+  "T244-R1-2: manual Dream Now between continuation passes preserves pass 1's published Outbox brief even if replacement run makes no edits",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams } = yield* setup();
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const totalInputs = ProjectDreamService.DREAM_MAX_INPUTS_PER_RUN + 5;
+      for (let i = 1; i <= totalInputs; i += 1) {
+        yield* memory.write({
+          projectId,
+          relPath: `episodic/2026-12-04-item-${String(i).padStart(3, "0")}.md`,
+          content: `# Item ${i}\n`,
+          actorKind: "worker",
+        });
+        yield* TestClock.adjust("1 second");
+      }
+
+      const pass1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      let page = yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id, limit: 40 });
+      while (!page.capReached && page.inputs.length > 0) {
+        page = yield* dreams.dreamInputs({ projectId, dreamRunId: pass1.id, limit: 40 });
+      }
+      yield* memory.write({
+        projectId,
+        relPath: "topics/keep-my-brief.md",
+        content: "# Must survive manual Dream Now\n",
+        actorKind: "dream",
+        dreamRunId: pass1.id,
+      });
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: pass1.id,
+        summary: "Pass 1 durable findings.",
+      });
+
+      // Manual Dream Now clears queued pass 2 and finishes without edits.
+      const manual = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      yield* dreams.dreamInputs({ projectId, dreamRunId: manual.id, limit: 40 });
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: manual.id,
+        summary: "Replacement manual run with no edits.",
+      });
+
+      expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
+      const briefs = yield* outbox.list(projectId, 20);
+      expect(briefs).toHaveLength(1);
+      expect(briefs[0]?.dedupeKey).toBe(`dream:brief:${pass1.id}`);
+      expect(briefs[0]?.body).toContain("Pass 1 durable findings.");
+      expect(briefs[0]?.body).toContain("topics/keep-my-brief.md");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T244-R1-3: disabling dreamConfig.enabled drops a queued idle continuation instead of launching a worker",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams } = yield* setup();
+      const totalInputs = ProjectDreamService.DREAM_MAX_INPUTS_PER_RUN + 4;
+      for (let i = 1; i <= totalInputs; i += 1) {
+        yield* memory.write({
+          projectId,
+          relPath: `episodic/2026-12-05-item-${String(i).padStart(3, "0")}.md`,
+          content: `# Idle item ${i}\n`,
+          actorKind: "worker",
+        });
+        yield* TestClock.adjust("1 second");
+      }
+
+      const idlePass1 = yield* dreams.triggerDream({ projectId, trigger: "idle" });
+      let page = yield* dreams.dreamInputs({ projectId, dreamRunId: idlePass1.id, limit: 40 });
+      while (!page.capReached && page.inputs.length > 0) {
+        page = yield* dreams.dreamInputs({ projectId, dreamRunId: idlePass1.id, limit: 40 });
+      }
+      const p1Done = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: idlePass1.id,
+        summary: "Idle pass 1.",
+      });
+      expect(p1Done.diagnostics?.queuedContinuationRunId).toBeDefined();
+
+      yield* hub.updateConfig({ projectId, dreamConfig: { enabled: false } });
+      expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
+      expect(worker.state.prompts).toHaveLength(1);
+      const runs = yield* dreams.listRuns(projectId, 20);
+      expect(runs.some((r) => r.status === "queued")).toBe(false);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "T244-R1-4: failing or partial continuation pass always publishes its sanitized error reason in Outbox (including after coverage-only pass 1)",
+  () =>
+    Effect.gen(function* () {
+      let failStartWith: string | null = null;
+      const worker = makeWorker();
+      const executor: ProjectDreamService.ProjectDreamExecutorPort = {
+        ...worker.executor,
+        start: (input) =>
+          failStartWith !== null
+            ? Effect.fail(
+                new ProjectHubStorageError({
+                  operation: "dream.executor.start",
+                  cause: new Error(failStartWith),
+                }),
+              )
+            : worker.executor.start(input),
+      };
+      yield* Effect.gen(function* () {
+        const { projectId, memory, dreams } = yield* setup();
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+        // (a) Coverage-only pass 1 (no edits -> no pass 1 brief) -> pass 2 fails with secret in error.
+        for (const [idx, ch] of (["X", "Y"] as const).entries()) {
+          yield* TestClock.adjust("1 second");
+          yield* artifacts.publish({
+            projectId,
+            slug: `cov-only-${idx + 1}`,
+            title: `Cov Only ${idx + 1}`,
+            kind: "markdown",
+            mimeType: "text/markdown",
+            content: ch.repeat(180_000),
+          });
+        }
+        const pass1A = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        let remA = 1;
+        for (let guard = 0; guard < 30 && remA > 0; guard += 1) {
+          remA = (yield* dreams.dreamInputs({ projectId, dreamRunId: pass1A.id })).remaining;
+        }
+        const pass1ADone = yield* dreams.finishDream({
+          projectId,
+          dreamRunId: pass1A.id,
+          summary: "Coverage-only pass 1.",
+        });
+        expect(pass1ADone.diagnostics?.briefOutboxMessageId).toBeNull();
+
+        failStartWith = "Provider rejected Authorization: Bearer sk-ant-secret1234567890abcdef";
+        const [pass2A] = yield* dreams.processQueuedDreamsForProject(projectId);
+        expect(pass2A?.status).toBe("failed");
+        failStartWith = null;
+
+        const briefA = (yield* outbox.list(projectId, 20)).find(
+          (m) => m.dedupeKey === `dream:brief:${pass1A.id}`,
+        );
+        expect(briefA).toBeDefined();
+        expect(briefA?.body).toContain("Coverage-only pass 1.");
+        expect(briefA?.body).toContain("Continuation pass 2 failed:");
+        expect(briefA?.body).toContain("[REDACTED]");
+        expect(briefA?.body).not.toContain("sk-ant-secret1234567890abcdef");
+
+        // (b) Meaningful pass 1 -> pass 2 makes a partial edit then settles without dream_finish ->
+        //     updates the single chain brief in place with BOTH passes' edits AND the error reason.
+        yield* TestClock.adjust("1 second");
+        yield* artifacts.publish({
+          projectId,
+          slug: "partial-chain-2",
+          title: "Partial Chain 2",
+          kind: "markdown",
+          mimeType: "text/markdown",
+          content: "Z".repeat(180_000),
+        });
+        const pass1B = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        let remB = 1;
+        for (let guard = 0; guard < 30 && remB > 0; guard += 1) {
+          remB = (yield* dreams.dreamInputs({ projectId, dreamRunId: pass1B.id })).remaining;
+        }
+        yield* memory.write({
+          projectId,
+          relPath: "topics/partial-chain-p1.md",
+          content: "# Pass 1 edit\n",
+          actorKind: "dream",
+          dreamRunId: pass1B.id,
+        });
+        yield* dreams.finishDream({
+          projectId,
+          dreamRunId: pass1B.id,
+          summary: "Pass 1 completed edit.",
+        });
+
+        const [pass2B] = yield* dreams.processQueuedDreamsForProject(projectId);
+        expect(pass2B).toBeDefined();
+        yield* memory.write({
+          projectId,
+          relPath: "topics/partial-chain-p2.md",
+          content: "# Pass 2 partial edit\n",
+          actorKind: "dream",
+          dreamRunId: pass2B!.id,
+        });
+        worker.state.settled.add(pass2B!.threadId!);
+        const [settledPartial] = yield* dreams.settleDreamWorkers();
+        expect(settledPartial?.status).toBe("partial");
+
+        const chainBBriefs = (yield* outbox.list(projectId, 20)).filter(
+          (m) => m.dedupeKey === `dream:brief:${pass1B.id}`,
+        );
+        expect(chainBBriefs).toHaveLength(1);
+        expect(chainBBriefs[0]?.body).toContain("Pass 1 completed edit.");
+        expect(chainBBriefs[0]?.body).toContain("Continuation pass 2 failed:");
+        expect(chainBBriefs[0]?.body).toContain("topics/partial-chain-p1.md");
+        expect(chainBBriefs[0]?.body).toContain("topics/partial-chain-p2.md");
+      }).pipe(Effect.provide(testLayer(executor)));
+    }),
 );

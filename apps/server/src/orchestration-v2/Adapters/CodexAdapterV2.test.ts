@@ -2571,6 +2571,131 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   );
 
   it.effect(
+    "scoped Codex MCP session with empty allowedTools stays fail-closed on elicitation under full-access never-approval",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "dream-empty-allowlist-fail-closed";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `turn-${scenario}`;
+        const prompt = "Run scoped turn with empty allowlist.";
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const dreamPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const expectedTurnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: prompt }],
+          runtimePolicy: dreamPolicy,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          isScopedMcpSession: true,
+          browserToolsAvailable: false,
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: {
+                  approvalPolicy: expectedTurnStart.approvalPolicy,
+                  sandboxPolicy: { type: "readOnly" },
+                  ...(expectedTurnStart.additionalContext === undefined
+                    ? {}
+                    : { additionalContext: expectedTurnStart.additionalContext }),
+                } as never,
+              }),
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 30,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling project_memory?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 30, result: { action: "decline" } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-codex-empty-allowlist"),
+          threadId: harness.threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-codex-empty-allowlist"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(),
+        });
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("dream-codex-empty-allowlist-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: {
+            ...turnInput.runtimePolicy,
+            runtimeMode: "full-access",
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          },
+        });
+        yield* harness.firstTerminal;
+        assert.equal(yield* Queue.size(pending), 0);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
     "scoped Codex MCP sessions explicitly disable inherited MCP servers on thread/start and thread/resume and fail closed when config/read fails",
     () =>
       Effect.gen(function* () {

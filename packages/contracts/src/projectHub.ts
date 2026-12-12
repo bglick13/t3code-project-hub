@@ -1531,6 +1531,10 @@ export const ProjectDreamRunDiagnostics = Schema.Struct({
   // Passive read-only Board rot count observed during the dream run; absent on older servers.
   boardRotCount: Schema.optional(NonNegativeInt),
   boardGroomingSummary: Schema.optional(ProjectBoardGroomingSummary),
+  // Continuation chain metadata persisted durably when a wake spans multiple passes.
+  chainRootRunId: Schema.optional(TrimmedNonEmptyString),
+  continuationPass: Schema.optional(NonNegativeInt),
+  queuedContinuationRunId: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProjectDreamRunDiagnostics = typeof ProjectDreamRunDiagnostics.Type;
 

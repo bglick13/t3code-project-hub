@@ -71,14 +71,17 @@ export const DREAM_MAX_INPUTS_PER_RUN = 120;
 export const DREAM_INPUT_PAGE_SIZE = 20;
 const DREAM_INPUT_PAGE_MAX_ITEMS = 40;
 // One input's content in a page; longer episodic notes are paged with project_memory read.
-const DREAM_INPUT_CONTENT_CHARS = 32_000;
+const DREAM_INPUT_CONTENT_CHARS = 24_000;
 /** Bounded UTF-8 byte size per artifact page delivered through project_memory dream_inputs. */
-export const DREAM_ARTIFACT_CHUNK_BYTES = 48_000;
+export const DREAM_ARTIFACT_CHUNK_BYTES = 24_000;
 /** Per-run UTF-8 byte budget for artifact body reads; an oversized artifact given the full budget is covered at its current version. */
 export const DREAM_ARTIFACT_MAX_BYTES_PER_RUN = 256_000;
-export const DREAM_INPUT_PAGE_MAX_BYTES = 128_000;
+export const DREAM_INPUT_PAGE_MAX_BYTES = 32_000;
+const DREAM_INPUT_RESPONSE_ENVELOPE_BYTES = 256;
 /** Maximum chained dream passes per wake (initial pass + up to 2 auto-continuations). */
 export const MAX_DREAM_CONTINUATION_PASSES = 3;
+const QUEUED_CONTINUATION_SENTENCE_RE =
+  /\s*\d+ new item\(s\) left; queued continuation pass \d+\/\d+\./g;
 const DREAM_WALL_CLOCK_MS = 30 * 60_000;
 const UNLAUNCHED_RUN_GRACE_MS = 5 * 60_000;
 /** Grace window for a finished dream worker to settle before interrupting its initial turn. */
@@ -947,7 +950,10 @@ const formatDreamBriefOutbox = (input: {
   }
   if (input.remainingInputCount > 0) {
     const remainingLine = `${input.remainingInputCount} new item(s) left for the next dream.`;
-    if (!input.summary.includes(remainingLine)) {
+    if (
+      !input.summary.includes(remainingLine) &&
+      !input.summary.includes(`${input.remainingInputCount} new item(s) left; queued continuation`)
+    ) {
       lines.push(remainingLine);
     }
   }
@@ -2145,36 +2151,122 @@ const make = Effect.gen(function* () {
     nextOffset: number;
     pendingPage: DreamRunPendingPage | null;
   }
-  interface DreamContinuationState {
-    readonly projectId: ProjectId;
-    readonly rootRunId: string;
+  interface DreamContinuationContext {
+    readonly chainRootRunId: string;
     readonly pass: number;
-    readonly accumulatedSummaries: ReadonlyArray<string>;
-    readonly accumulatedChangedPaths: ReadonlyArray<string>;
-    readonly accumulatedProposedTasks: ReadonlyArray<ProjectBoardTask>;
+  }
+  interface DreamChainPriorWork {
+    readonly summaries: ReadonlyArray<string>;
+    readonly changedPaths: ReadonlyArray<string>;
     readonly hadMeaningfulWork: boolean;
   }
-  const continuationStateByRunId = new Map<string, DreamContinuationState>();
+
+  const loadContinuationContext = Effect.fn("ProjectDreamService.loadContinuationContext")(
+    function* (projectId: ProjectId, dreamRunId: string) {
+      const rows = yield* db.sql<{
+        readonly source_id: string | null;
+        readonly payload_json: string;
+      }>`
+        SELECT source_id, payload_json
+        FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND kind = 'dream_completed'
+          AND json_extract(payload_json, '$.diagnostics.queuedContinuationRunId') = ${dreamRunId}
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT 1
+      `.pipe(Effect.orElseSucceed(() => []));
+      const parent = rows[0];
+      if (parent === undefined) return null;
+      const diagnostics = parseAuditDiagnostics(parent.payload_json);
+      const chainRootRunId = diagnostics?.chainRootRunId ?? parent.source_id;
+      if (chainRootRunId === null || chainRootRunId.trim().length === 0) return null;
+      const parentPass = Math.max(1, diagnostics?.continuationPass ?? 1);
+      return {
+        chainRootRunId,
+        pass: parentPass + 1,
+      } satisfies DreamContinuationContext;
+    },
+  );
+
+  const loadChainPriorWork = Effect.fn("ProjectDreamService.loadChainPriorWork")(function* (
+    projectId: ProjectId,
+    chainRootRunId: string,
+    excludeRunId: string,
+  ) {
+    const rows = yield* db.sql<{
+      readonly source_id: string | null;
+      readonly payload_json: string;
+    }>`
+      SELECT source_id, payload_json
+      FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+        AND kind = 'dream_completed'
+        AND (
+          source_id = ${chainRootRunId}
+          OR json_extract(payload_json, '$.diagnostics.chainRootRunId') = ${chainRootRunId}
+        )
+      ORDER BY created_at ASC, rowid ASC
+    `.pipe(Effect.orElseSucceed(() => []));
+    // Keep the latest audit row per run id (e.g. a partial pass later finished) in pass order.
+    const latestByRunId = new Map<string, string>();
+    for (const row of rows) {
+      if (row.source_id === null || row.source_id === excludeRunId) continue;
+      latestByRunId.set(row.source_id, row.payload_json);
+    }
+    const summaries: Array<string> = [];
+    const changedPaths = new Set<string>();
+    let hadMeaningfulWork = false;
+    for (const payloadJson of latestByRunId.values()) {
+      const parsed = parseJsonUnknownSafe(payloadJson);
+      if (Option.isNone(parsed) || typeof parsed.value !== "object" || parsed.value === null) {
+        continue;
+      }
+      const payload = parsed.value as Record<string, unknown>;
+      const rawSummary = typeof payload.summary === "string" ? payload.summary : "";
+      const cleanedSummary = rawSummary.replace(QUEUED_CONTINUATION_SENTENCE_RE, "").trim();
+      if (cleanedSummary.length > 0) {
+        summaries.push(cleanedSummary);
+      }
+      if (Array.isArray(payload.changedPaths)) {
+        for (const path of payload.changedPaths) {
+          if (typeof path === "string" && path.trim().length > 0) {
+            changedPaths.add(path.trim());
+            hadMeaningfulWork = true;
+          }
+        }
+      }
+      const diagnostics = parseAuditDiagnostics(payloadJson);
+      if (
+        diagnostics !== null &&
+        (diagnostics.codeDriftCount > 0 ||
+          diagnostics.proposedTaskCount > 0 ||
+          (diagnostics.staleRequestIds?.length ?? 0) > 0 ||
+          diagnostics.briefOutboxMessageId !== null)
+      ) {
+        hadMeaningfulWork = true;
+      }
+    }
+    return {
+      summaries,
+      changedPaths: Array.from(changedPaths),
+      hadMeaningfulWork,
+    } satisfies DreamChainPriorWork;
+  });
 
   const clearQueuedContinuationsForProject = Effect.fn(
     "ProjectDreamService.clearQueuedContinuationsForProject",
   )(function* (projectId: ProjectId) {
-    const staleIds: Array<string> = [];
-    for (const [runId, state] of continuationStateByRunId) {
-      if (state.projectId === projectId) {
-        staleIds.push(runId);
-      }
-    }
-    for (const runId of staleIds) {
-      const deleted = yield* db.sql<{ readonly id: string }>`
-        DELETE FROM hub_dream_runs
-        WHERE id = ${runId} AND project_id = ${projectId} AND status = 'queued'
-        RETURNING id
-      `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<{ readonly id: string }>));
-      if (deleted.length > 0) {
-        continuationStateByRunId.delete(runId);
-      }
-    }
+    yield* db.sql`
+      DELETE FROM hub_dream_runs
+      WHERE project_id = ${projectId}
+        AND status = 'queued'
+        AND EXISTS (
+          SELECT 1 FROM hub_inbox_events e
+          WHERE e.project_id = hub_dream_runs.project_id
+            AND e.kind = 'dream_completed'
+            AND json_extract(e.payload_json, '$.diagnostics.queuedContinuationRunId') = hub_dream_runs.id
+        )
+    `.pipe(Effect.ignore);
   });
 
   const runInputStates = new Map<string, DreamRunInputState>();
@@ -2469,8 +2561,10 @@ const make = Effect.gen(function* () {
     const stagedSkippedKeys = new Set(runState.skippedKeys);
     const stagedArtifactCursors = new Map(runState.artifactCursors);
     let stagedArtifactBytesRead = runState.artifactBytesRead;
-    let pageBytes = 0;
+    let pageBytes = DREAM_INPUT_RESPONSE_ENVELOPE_BYTES;
     let newlySkipped = 0;
+    const serializedInputBytes = (entry: ProjectDreamInputItem): number =>
+      Buffer.byteLength(JSON.stringify(entry), "utf8") + 1;
 
     for (const item of eligible) {
       if (inputs.length >= maxItems) break;
@@ -2495,10 +2589,11 @@ const make = Effect.gen(function* () {
           file.content.length <= DREAM_INPUT_CONTENT_CHARS
             ? file.content
             : `${file.content.slice(0, DREAM_INPUT_CONTENT_CHARS)}\n...[${file.content.length - DREAM_INPUT_CONTENT_CHARS} more characters: read the rest with project_memory read relPath=${item.id}]`;
-        const itemBytes = Buffer.byteLength(content, "utf8");
-        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         const version = String(file.revision);
-        inputs.push({ ...item, version, content });
+        const entry: ProjectDreamInputItem = { ...item, version, content };
+        const itemBytes = serializedInputBytes(entry);
+        if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
+        inputs.push(entry);
         coveredItems.push({ kind: item.kind, id: item.id, version });
         pageBytes += itemBytes;
         continue;
@@ -2521,9 +2616,10 @@ const make = Effect.gen(function* () {
         ]
           .filter((line) => line.length > 0)
           .join("\n");
-        const itemBytes = Buffer.byteLength(content, "utf8");
+        const entry: ProjectDreamInputItem = { ...item, content };
+        const itemBytes = serializedInputBytes(entry);
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
-        inputs.push({ ...item, content });
+        inputs.push(entry);
         coveredItems.push({ kind: item.kind, id: item.id, version: item.version });
         pageBytes += itemBytes;
         continue;
@@ -2590,10 +2686,11 @@ const make = Effect.gen(function* () {
         totalBodyBytes <= remainingRunArtifactBudget
       ) {
         const content = `${introHeader}${artifact.content}`;
-        const itemBytes = Buffer.byteLength(content, "utf8");
+        const entry: ProjectDreamInputItem = { ...item, version: actualVersion, content };
+        const itemBytes = serializedInputBytes(entry);
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.delete(item.id);
-        inputs.push({ ...item, version: actualVersion, content });
+        inputs.push(entry);
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         pageBytes += itemBytes;
         stagedArtifactBytesRead += totalBodyBytes;
@@ -2619,10 +2716,11 @@ const make = Effect.gen(function* () {
 
       if (isComplete) {
         const content = `${header}${slice}`;
-        const itemBytes = Buffer.byteLength(content, "utf8");
+        const entry: ProjectDreamInputItem = { ...item, version: actualVersion, content };
+        const itemBytes = serializedInputBytes(entry);
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.delete(item.id);
-        inputs.push({ ...item, version: actualVersion, content });
+        inputs.push(entry);
         coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         pageBytes += itemBytes;
         stagedArtifactBytesRead = nextArtifactBytesRead;
@@ -2639,10 +2737,11 @@ const make = Effect.gen(function* () {
         const content = cappedAtFullBudget
           ? `${bodyPrefix}...[artifact exceeded the ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream cap (${totalBodyBytes - endByte} of ${totalBodyBytes} bytes unread); capped at the first ${endByte} bytes and marked covered for v${actualVersion}]`
           : `${bodyPrefix}...[artifact clipped at ${DREAM_ARTIFACT_MAX_BYTES_PER_RUN}-byte dream run budget (${totalBodyBytes - endByte} bytes unread); left uncovered for the next dream]`;
-        const itemBytes = Buffer.byteLength(content, "utf8");
+        const entry: ProjectDreamInputItem = { ...item, version: actualVersion, content };
+        const itemBytes = serializedInputBytes(entry);
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.delete(item.id);
-        inputs.push({ ...item, version: actualVersion, content });
+        inputs.push(entry);
         if (cappedAtFullBudget) {
           coveredItems.push({ kind: item.kind, id: item.id, version: actualVersion });
         } else {
@@ -2653,7 +2752,8 @@ const make = Effect.gen(function* () {
         stagedArtifactBytesRead = Math.max(nextArtifactBytesRead, DREAM_ARTIFACT_MAX_BYTES_PER_RUN);
       } else {
         const content = `${header}${slice}\n...[artifact part ${chunkIndex + 1}: ${totalBodyBytes - endByte} more bytes; call project_memory dream_inputs again for the next page]`;
-        const itemBytes = Buffer.byteLength(content, "utf8");
+        const entry: ProjectDreamInputItem = { ...item, version: actualVersion, content };
+        const itemBytes = serializedInputBytes(entry);
         if (inputs.length > 0 && pageBytes + itemBytes > DREAM_INPUT_PAGE_MAX_BYTES) break;
         stagedArtifactCursors.set(item.id, {
           version: actualVersion,
@@ -2661,7 +2761,7 @@ const make = Effect.gen(function* () {
           chunkIndex: chunkIndex + 1,
           startedWithFullBudget,
         });
-        inputs.push({ ...item, version: actualVersion, content });
+        inputs.push(entry);
         pageBytes += itemBytes;
         stagedArtifactBytesRead = nextArtifactBytesRead;
         // Finish paging this artifact before spending run budget on subsequent artifacts.
@@ -3036,12 +3136,13 @@ const make = Effect.gen(function* () {
       }
     }
 
-    const priorChain = continuationStateByRunId.get(row.id);
-    if (status !== "partial") {
-      continuationStateByRunId.delete(row.id);
-    }
-    const currentPass = priorChain?.pass ?? 1;
-    const chainRootRunId = priorChain?.rootRunId ?? row.id;
+    const priorContinuation = yield* loadContinuationContext(projectId, row.id);
+    const currentPass = priorContinuation?.pass ?? 1;
+    const chainRootRunId = priorContinuation?.chainRootRunId ?? row.id;
+    const priorWork: DreamChainPriorWork =
+      currentPass > 1
+        ? yield* loadChainPriorWork(projectId, chainRootRunId, row.id)
+        : { summaries: [], changedPaths: [], hadMeaningfulWork: false };
 
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(
       Effect.orElseSucceed(() => []),
@@ -3059,91 +3160,58 @@ const make = Effect.gen(function* () {
       staleRequestIds.length > 0 ||
       status === "partial";
 
-    let queuedContinuationPass: number | null = null;
+    let pendingContinuationRunId: string | null = null;
+    let pendingContinuationPass: number | null = null;
     if (
       status === "completed" &&
       modelSelection !== null &&
       remainingInputCount > 0 &&
       currentPass < MAX_DREAM_CONTINUATION_PASSES
     ) {
-      const coveredRows = yield* db.sql<{ readonly count: number }>`
-        SELECT COUNT(*) AS count FROM hub_dream_coverage
-        WHERE project_id = ${projectId} AND dream_run_id = ${row.id}
-      `.pipe(Effect.orElseSucceed(() => [{ count: 0 }]));
+      const [coveredRows, activeOrQueuedRows] = yield* Effect.all([
+        db.sql<{ readonly count: number }>`
+          SELECT COUNT(*) AS count FROM hub_dream_coverage
+          WHERE project_id = ${projectId} AND dream_run_id = ${row.id}
+        `.pipe(Effect.orElseSucceed(() => [{ count: 0 }])),
+        db.sql<{ readonly id: string }>`
+          SELECT id FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND status IN ('queued', 'running')
+          LIMIT 1
+        `.pipe(Effect.orElseSucceed(() => [])),
+      ]);
       const coveredInThisRun = Number(coveredRows[0]?.count ?? 0);
-      if (coveredInThisRun > 0) {
-        const continuationRunId = yield* nextUuid();
-        const nextPass = currentPass + 1;
-        const continuationReason = `Auto-continuation pass ${nextPass}/${MAX_DREAM_CONTINUATION_PASSES} (${remainingInputCount} remaining input(s))`;
-        const inserted = yield* db.sql<{ readonly id: string }>`
-          INSERT INTO hub_dream_runs (
-            id, project_id, trigger, status, model_selection_json, summary, started_at
-          )
-          SELECT
-            ${continuationRunId},
-            ${projectId},
-            ${trigger},
-            'queued',
-            ${row.model_selection_json},
-            ${continuationReason},
-            ${completedAt}
-          WHERE NOT EXISTS (
-            SELECT 1 FROM hub_dream_runs
-            WHERE project_id = ${projectId} AND status IN ('queued', 'running')
-          )
-          RETURNING id
-        `.pipe(
-          Effect.catch((error) =>
-            Effect.logWarning("ProjectDreamService failed to queue continuation dream pass", {
-              projectId,
-              dreamRunId: row.id,
-              nextPass,
-              error: error.message,
-            }).pipe(Effect.as([] as ReadonlyArray<{ readonly id: string }>)),
-          ),
-        );
-        if (inserted.length > 0) {
-          queuedContinuationPass = nextPass;
-          continuationStateByRunId.set(continuationRunId, {
-            projectId,
-            rootRunId: chainRootRunId,
-            pass: nextPass,
-            accumulatedSummaries: [
-              ...(priorChain?.accumulatedSummaries ?? []),
-              ...(initialSummary.length > 0 ? [initialSummary] : []),
-            ],
-            accumulatedChangedPaths: Array.from(
-              new Set([...(priorChain?.accumulatedChangedPaths ?? []), ...changedPaths]),
-            ),
-            accumulatedProposedTasks: [...(priorChain?.accumulatedProposedTasks ?? []), ...created],
-            hadMeaningfulWork: (priorChain?.hadMeaningfulWork ?? false) || meaningful,
-          });
-        }
+      if (coveredInThisRun > 0 && activeOrQueuedRows.length === 0) {
+        pendingContinuationRunId = yield* nextUuid();
+        pendingContinuationPass = currentPass + 1;
       }
     }
 
-    const summaryParts = [initialSummary].filter((part) => part.length > 0);
-    if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
-      summaryParts.push(
-        `MEMORY.md is ${memoryIndexBytes} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget.`,
-      );
-    }
-    if (remainingInputCount > 0) {
-      summaryParts.push(
-        queuedContinuationPass !== null
-          ? `${remainingInputCount} new item(s) left; queued continuation pass ${queuedContinuationPass}/${MAX_DREAM_CONTINUATION_PASSES}.`
-          : `${remainingInputCount} new item(s) left for the next dream.`,
-      );
-    }
+    const buildSummary = (queuedPass: number | null): string => {
+      const parts = [initialSummary].filter((part) => part.length > 0);
+      if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
+        parts.push(
+          `MEMORY.md is ${memoryIndexBytes} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget.`,
+        );
+      }
+      if (remainingInputCount > 0) {
+        parts.push(
+          queuedPass !== null
+            ? `${remainingInputCount} new item(s) left; queued continuation pass ${queuedPass}/${MAX_DREAM_CONTINUATION_PASSES}.`
+            : `${remainingInputCount} new item(s) left for the next dream.`,
+        );
+      }
+      if (created.length > 0) {
+        parts.push(
+          `Proposed ${created.length} follow-up task(s) (${created.map((t) => `#${t.seq}`).join(", ")}).`,
+        );
+      }
+      return parts.join(" ");
+    };
+
     if (status !== "failed") {
       yield* configService.setDreamLastRunAt(projectId, completedAt);
     }
-    if (created.length > 0) {
-      summaryParts.push(
-        `Proposed ${created.length} follow-up task(s) (${created.map((t) => `#${t.seq}`).join(", ")}).`,
-      );
-    }
-    const summary = summaryParts.join(" ");
+    let summary = buildSummary(pendingContinuationPass);
     if (summary !== baseSummary) {
       yield* db.sql`
         UPDATE hub_dream_runs SET summary = ${summary} WHERE id = ${row.id}
@@ -3151,27 +3219,28 @@ const make = Effect.gen(function* () {
     }
 
     let briefOutboxMessageId: string | null = null;
-    const briefChangedPaths = Array.from(
-      new Set([...(priorChain?.accumulatedChangedPaths ?? []), ...changedPaths]),
-    );
-    const briefProposedTasks = [...(priorChain?.accumulatedProposedTasks ?? []), ...created];
-    const briefMeaningful = meaningful || (priorChain?.hadMeaningfulWork ?? false);
+    const isContinuationFailure = currentPass > 1 && (status === "failed" || status === "partial");
+    const briefChangedPaths = Array.from(new Set([...priorWork.changedPaths, ...changedPaths]));
+    const briefMeaningful = meaningful || priorWork.hadMeaningfulWork || isContinuationFailure;
     const shouldPublishBrief =
-      queuedContinuationPass === null &&
       briefMeaningful &&
       input.suppressOutbox !== true &&
       Option.isSome(outboxServiceOpt) &&
-      (status !== "failed" || priorChain?.hadMeaningfulWork === true);
+      (status !== "failed" || isContinuationFailure);
     if (shouldPublishBrief && Option.isSome(outboxServiceOpt)) {
       const briefStatus: "completed" | "partial" = status === "completed" ? "completed" : "partial";
       const briefSummary =
-        priorChain === undefined
+        currentPass === 1
           ? summary
           : [
-              ...priorChain.accumulatedSummaries,
+              ...priorWork.summaries,
               ...(summary.length > 0 ? [summary] : []),
-              ...(status === "failed" && errorMessage !== null
-                ? [`Continuation pass ${currentPass} failed: ${errorMessage}`]
+              ...(isContinuationFailure
+                ? [
+                    errorMessage !== null
+                      ? `Continuation pass ${currentPass} failed: ${errorMessage}`
+                      : `Continuation pass ${currentPass} did not finish.`,
+                  ]
                 : []),
             ].join(" ");
       const brief = formatDreamBriefOutbox({
@@ -3180,7 +3249,7 @@ const make = Effect.gen(function* () {
         summary: briefSummary,
         changedPaths: briefChangedPaths,
         codeDrift,
-        proposedTasks: briefProposedTasks,
+        proposedTasks: created,
         staleRequestIds,
         remainingInputCount,
         boardRotCount: boardGroomingSummary?.suggestionCount,
@@ -3194,7 +3263,7 @@ const make = Effect.gen(function* () {
           dedupeKey: `dream:brief:${chainRootRunId}`,
           permanentDedupe: {
             producer: DREAM_BRIEF_OUTBOX_PRODUCER,
-            replacePending: briefStatus === "completed",
+            replacePending: briefStatus === "completed" || currentPass > 1,
           },
           nowIso: completedAt,
         })
@@ -3230,8 +3299,18 @@ const make = Effect.gen(function* () {
             boardRotCount: boardGroomingSummary.suggestionCount,
             boardGroomingSummary,
           }),
+      ...(currentPass > 1 || pendingContinuationRunId !== null
+        ? {
+            chainRootRunId,
+            continuationPass: currentPass,
+            ...(pendingContinuationRunId === null
+              ? {}
+              : { queuedContinuationRunId: pendingContinuationRunId }),
+          }
+        : {}),
     } satisfies ProjectDreamRunDiagnostics;
-    // An audit record only: it never wakes the Coordinator, so dreams can't loop.
+    // Record the audit event before inserting the queued continuation row so any fiber claiming
+    // the continuation immediately sees its durable chainRootRunId and pass number.
     yield* inboxService.recordAuditEvent({
       projectId,
       kind: "dream_completed",
@@ -3249,6 +3328,42 @@ const make = Effect.gen(function* () {
         diagnostics,
       },
     });
+    if (pendingContinuationRunId !== null && pendingContinuationPass !== null) {
+      const continuationReason = `Auto-continuation pass ${pendingContinuationPass}/${MAX_DREAM_CONTINUATION_PASSES} (${remainingInputCount} remaining input(s))`;
+      const inserted = yield* db.sql<{ readonly id: string }>`
+        INSERT INTO hub_dream_runs (
+          id, project_id, trigger, status, model_selection_json, summary, started_at
+        )
+        SELECT
+          ${pendingContinuationRunId},
+          ${projectId},
+          ${trigger},
+          'queued',
+          ${row.model_selection_json},
+          ${continuationReason},
+          ${completedAt}
+        WHERE NOT EXISTS (
+          SELECT 1 FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND status IN ('queued', 'running')
+        )
+        RETURNING id
+      `.pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService failed to queue continuation dream pass", {
+            projectId,
+            dreamRunId: row.id,
+            nextPass: pendingContinuationPass,
+            error: error.message,
+          }).pipe(Effect.as([] as ReadonlyArray<{ readonly id: string }>)),
+        ),
+      );
+      if (inserted.length === 0) {
+        summary = buildSummary(null);
+        yield* db.sql`
+          UPDATE hub_dream_runs SET summary = ${summary} WHERE id = ${row.id}
+        `.pipe(Effect.ignore);
+      }
+    }
     yield* configService.notifyChange({ projectId, area: "dreams" });
     if (row.thread_id !== null && archivePendingSince !== null) {
       const threadId = ThreadId.make(row.thread_id);
@@ -3355,7 +3470,6 @@ const make = Effect.gen(function* () {
     const config = yield* configService.get(input.projectId);
     if (config === null || !config.enabled) {
       if (input.existingQueuedRunId !== undefined) {
-        continuationStateByRunId.delete(input.existingQueuedRunId);
         yield* db.sql`
           UPDATE hub_dream_runs
           SET status = 'failed', error_message = 'Project Hub is not enabled.',
@@ -3451,8 +3565,8 @@ const make = Effect.gen(function* () {
       );
       const continuation =
         input.existingQueuedRunId === undefined
-          ? undefined
-          : continuationStateByRunId.get(input.existingQueuedRunId);
+          ? null
+          : yield* loadContinuationContext(input.projectId, input.existingQueuedRunId);
       const prompt = buildDreamPrompt({
         goal: config.goal,
         trigger: input.trigger,
@@ -3462,7 +3576,7 @@ const make = Effect.gen(function* () {
         staleRequestIds: requests.stale,
         openBoardTasks: openBoardTasksResult.tasks,
         openBoardTasksOverflowCount: openBoardTasksResult.overflowCount,
-        ...(continuation === undefined
+        ...(continuation === null
           ? {}
           : {
               continuationPass: {
@@ -4063,9 +4177,8 @@ const make = Effect.gen(function* () {
         // Keep queued dreams intact while the Hub is disabled; they resume on re-enable.
         continue;
       }
-      // Dreaming switched off after a timer fired: drop the queued scheduled run, keep manual ones.
-      if (row.trigger === "scheduled" && !config.dreamConfig.enabled) {
-        continuationStateByRunId.delete(row.id);
+      // Automatic dreaming switched off while queued: drop scheduled/idle runs, keep manual ones.
+      if (row.trigger !== "manual" && !config.dreamConfig.enabled) {
         yield* db.sql`
           DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
         `.pipe(Effect.mapError(storageError("dream.dropQueued")));
