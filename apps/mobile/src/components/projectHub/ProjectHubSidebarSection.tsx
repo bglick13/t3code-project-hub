@@ -249,7 +249,7 @@ export function ProjectHubSidebarSection(props: {
               onPress={() => setShowAll((prev) => !prev)}
               className="min-h-[40px] flex-row items-center justify-center border-t border-border-subtle px-3 py-2 active:opacity-70"
             >
-              <Text textRole="caption" className="font-t3-medium text-accent">
+              <Text textRole="caption" className="font-t3-medium text-primary-text">
                 {showAll ? gt`Show less` : gt`Show all ${{ count: enabledEntries.length }}`}
               </Text>
             </Pressable>
@@ -271,7 +271,11 @@ export function ProjectHubSidebarSection(props: {
                 <SymbolView name="plus" size={12} tintColorClassName="accent-foreground-muted" />
               </View>
               <View className="min-w-0 flex-1">
-                <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-accent">
+                <Text
+                  textRole="footnote"
+                  numberOfLines={1}
+                  className="font-t3-medium text-primary-text"
+                >
                   {gt`Set up a Hub`}
                 </Text>
                 <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">

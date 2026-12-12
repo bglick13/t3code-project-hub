@@ -972,7 +972,7 @@ export function ProjectHubOverviewTab(props: {
                           accessibilityRole="link"
                           onPress={() => void tryOpenWebLink(task.linkedPrUrl!, "pull-request")}
                         >
-                          <Text textRole="caption" className="font-t3-medium text-accent">
+                          <Text textRole="caption" className="font-t3-medium text-primary-text">
                             {formatPrLinkLabel(task.linkedPrUrl)}
                           </Text>
                         </Pressable>
@@ -1050,7 +1050,7 @@ export function ProjectHubOverviewTab(props: {
                         accessibilityRole="link"
                         onPress={() => void tryOpenWebLink(pr.url!, "pull-request")}
                       >
-                        <Text textRole="caption" numberOfLines={2} className="text-accent">
+                        <Text textRole="caption" numberOfLines={2} className="text-primary-text">
                           {prHeading}
                         </Text>
                       </Pressable>
@@ -1354,7 +1354,7 @@ export function ProjectHubOverviewTab(props: {
                       onPress={() => setShowAllOutbox(true)}
                       className="active:opacity-70"
                     >
-                      <Text textRole="caption" className="font-t3-medium text-accent">
+                      <Text textRole="caption" className="font-t3-medium text-primary-text">
                         <T>View all</T>
                       </Text>
                     </Pressable>

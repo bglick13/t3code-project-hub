@@ -72,12 +72,6 @@ import {
 } from "./projectHubLayout";
 import { PROJECT_HUB_MOBILE_TABS } from "./projectHubUtils";
 
-export interface ProjectHubBoardChromeState {
-  readonly active: boolean;
-  readonly hasSearchQuery: boolean;
-  readonly hasActiveFilters: boolean;
-}
-
 function HubUnderlineTabBar(props: {
   readonly options: ReadonlyArray<{
     readonly value: ProjectHubMobileTab;
@@ -300,13 +294,8 @@ export function ProjectHubWorkspace(props: {
   readonly workerThreads?: ReadonlyArray<EnvironmentThreadShell>;
   readonly activeWorkerCount: number;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
-  readonly boardSearchOpen?: boolean | undefined;
-  readonly onBoardSearchOpenChange?: ((open: boolean) => void) | undefined;
-  readonly boardFilterSheetOpen?: boolean | undefined;
-  readonly onBoardFilterSheetOpenChange?: ((open: boolean) => void) | undefined;
   readonly hubSettingsOpen?: boolean | undefined;
   readonly onHubSettingsOpenChange?: ((open: boolean) => void) | undefined;
-  readonly onBoardChromeStateChange?: ((state: ProjectHubBoardChromeState) => void) | undefined;
   readonly renderThreadPane: (threadId: ThreadId, isVisible: boolean) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
   readonly onOpenProjectSettings?: () => void;
@@ -650,37 +639,6 @@ export function ProjectHubWorkspace(props: {
     };
   }, [visiblePaneOwner]);
 
-  const isBoardTabVisible = showHubPane && viewState.activeTab === "board";
-  const boardHasSearchQuery = boardState.searchQuery.trim().length > 0;
-  const boardHasActiveFilters =
-    boardState.statusFilter !== "all" ||
-    boardState.selectedLabels.length > 0 ||
-    boardState.selectedChannelId !== null ||
-    boardState.sortBy !== "priority";
-  const onBoardChromeStateChange = props.onBoardChromeStateChange;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Mirrors active Board tab search/filter indicators into the parent route's native AppBar actions.
-  useEffect(() => {
-    if (!onBoardChromeStateChange) return;
-    onBoardChromeStateChange({
-      active: isBoardTabVisible,
-      hasSearchQuery: boardHasSearchQuery,
-      hasActiveFilters: boardHasActiveFilters,
-    });
-  }, [onBoardChromeStateChange, isBoardTabVisible, boardHasSearchQuery, boardHasActiveFilters]);
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resets parent AppBar Board chrome indicators on workspace unmount.
-  useEffect(() => {
-    if (!onBoardChromeStateChange) return;
-    return () => {
-      onBoardChromeStateChange({
-        active: false,
-        hasSearchQuery: false,
-        hasActiveFilters: false,
-      });
-    };
-  }, [onBoardChromeStateChange]);
-
   // Keep both pane host slots in a single stable parent tree so fold/unfold resizes and compact
   // pane switches preserve mounted state. Defer the compact thread pane's first mount until shown
   // and hide inactive panes off-layer at full bounds instead of 0x0 so LegendList never
@@ -862,10 +820,6 @@ export function ProjectHubWorkspace(props: {
           snapshot={props.snapshot}
           boardState={boardState}
           scrollsToTop={showHubPane}
-          searchOpen={props.boardSearchOpen}
-          onSearchOpenChange={props.onBoardSearchOpenChange}
-          filterSheetOpen={props.boardFilterSheetOpen}
-          onFilterSheetOpenChange={props.onBoardFilterSheetOpenChange}
           onBoardStateChange={setBoardState}
           onSelectThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}

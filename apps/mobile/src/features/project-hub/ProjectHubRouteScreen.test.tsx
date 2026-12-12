@@ -13,15 +13,8 @@ const threadRouteSpy = vi.fn();
 let mockLiveQueryData: unknown = undefined;
 let capturedRenderThreadPane: ((threadId: string, isVisible: boolean) => ReactNode) | null = null;
 let capturedWorkspaceProps: {
-  readonly boardSearchOpen?: boolean;
-  readonly boardFilterSheetOpen?: boolean;
   readonly hubSettingsOpen?: boolean;
   readonly onOpenProjectSettings?: () => void;
-  readonly onBoardChromeStateChange?: (state: {
-    readonly active: boolean;
-    readonly hasSearchQuery: boolean;
-    readonly hasActiveFilters: boolean;
-  }) => void;
 } | null = null;
 
 const mockProject: EnvironmentProject = {
@@ -101,23 +94,14 @@ vi.mock("../../components/projectHub/ProjectHubWorkspace", () => ({
   ProjectHubUnsupportedState: () => <div data-testid="unsupported" />,
   ProjectHubWorkspace: (props: {
     renderThreadPane: (threadId: string, isVisible: boolean) => ReactNode;
-    boardSearchOpen?: boolean;
-    boardFilterSheetOpen?: boolean;
     hubSettingsOpen?: boolean;
     onOpenProjectSettings?: () => void;
-    onBoardChromeStateChange?: (state: {
-      readonly active: boolean;
-      readonly hasSearchQuery: boolean;
-      readonly hasActiveFilters: boolean;
-    }) => void;
   }) => {
     capturedRenderThreadPane = props.renderThreadPane;
     capturedWorkspaceProps = props;
     return (
       <div
         data-testid="workspace"
-        data-board-search-open={String(props.boardSearchOpen ?? false)}
-        data-board-filter-open={String(props.boardFilterSheetOpen ?? false)}
         data-hub-settings-open={String(props.hubSettingsOpen ?? false)}
       />
     );
@@ -211,7 +195,7 @@ vi.mock("../threads/thread-preview-route", () => ({
 
 import { ProjectHubRouteScreen } from "./ProjectHubRouteScreen";
 
-it("owns project identity, settings, wake, and Board search/filter actions in the AppBar without a duplicate workspaceRoot banner", async () => {
+it("owns project identity, Wake Coordinator, and Hub settings in the AppBar without burying Board search/filter actions there", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   dispatchSpy.mockClear();
   capturedWorkspaceProps = null;
@@ -276,35 +260,14 @@ it("owns project identity, settings, wake, and Board search/filter actions in th
       },
     });
 
-    // When the Board tab becomes active, AppBar surfaces Search and Filter & sort icon actions.
+    // AppBar stays uncluttered with Wake Coordinator + Hub settings only; Board search & filter
+    // live directly inside ProjectHubBoardTab's toolbar so they never collapse into overflow menus.
+    const appBarActionLabels = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-testid="appbar-action"]'),
+    ).map((btn) => btn.getAttribute("aria-label"));
+    expect(appBarActionLabels).toEqual(["Wake Coordinator", "Hub settings"]);
     expect(container.querySelector('button[aria-label="Search board tasks and posts"]')).toBeNull();
-    // When the Board tab has an active search query while search is closed, the label still offers opening search.
-    await act(async () => {
-      capturedWorkspaceProps?.onBoardChromeStateChange?.({
-        active: true,
-        hasSearchQuery: true,
-        hasActiveFilters: false,
-      });
-    });
-
-    const searchButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Search board tasks and posts"]',
-    );
-    const filterButton = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Filter and sort tasks"]',
-    );
-    expect(searchButton).not.toBeNull();
-    expect(container.querySelector('button[aria-label="Close search"]')).toBeNull();
-    expect(filterButton).not.toBeNull();
-
-    await act(async () => {
-      searchButton!.click();
-      filterButton!.click();
-    });
-    const workspace = container.querySelector('[data-testid="workspace"]');
-    expect(workspace?.getAttribute("data-board-search-open")).toBe("true");
-    expect(workspace?.getAttribute("data-board-filter-open")).toBe("true");
-    expect(container.querySelector('button[aria-label="Close search"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Filter and sort tasks"]')).toBeNull();
   } finally {
     mockLiveQueryData = undefined;
     act(() => root.unmount());

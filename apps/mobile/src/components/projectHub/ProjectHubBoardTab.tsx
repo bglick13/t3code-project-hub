@@ -150,10 +150,6 @@ export function ProjectHubBoardTab(props: {
   readonly snapshot: ProjectHubSnapshot;
   readonly boardState: ProjectHubBoardState;
   readonly scrollsToTop?: boolean;
-  readonly searchOpen?: boolean | undefined;
-  readonly onSearchOpenChange?: ((open: boolean) => void) | undefined;
-  readonly filterSheetOpen?: boolean | undefined;
-  readonly onFilterSheetOpenChange?: ((open: boolean) => void) | undefined;
   readonly onBoardStateChange: Dispatch<SetStateAction<ProjectHubBoardState>>;
   readonly onSelectThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
@@ -179,26 +175,8 @@ export function ProjectHubBoardTab(props: {
     composerDrafts,
   } = boardState;
 
-  const [localSearchOpen, setLocalSearchOpen] = useState(false);
-  const [localFilterSheetOpen, setLocalFilterSheetOpen] = useState(false);
-  const hasExternalChromeControls =
-    props.onSearchOpenChange !== undefined && props.onFilterSheetOpenChange !== undefined;
-  const searchOpen = props.searchOpen ?? localSearchOpen;
-  const setSearchOpen = (next: boolean) => {
-    if (props.onSearchOpenChange) {
-      props.onSearchOpenChange(next);
-    } else {
-      setLocalSearchOpen(next);
-    }
-  };
-  const filterSheetOpen = props.filterSheetOpen ?? localFilterSheetOpen;
-  const setFilterSheetOpen = (next: boolean) => {
-    if (props.onFilterSheetOpenChange) {
-      props.onFilterSheetOpenChange(next);
-    } else {
-      setLocalFilterSheetOpen(next);
-    }
-  };
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [filterSheetOpen, setFilterSheetOpen] = useState(false);
 
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [postingDraftKeys, setPostingDraftKeys] = useState<ReadonlyArray<string>>([]);
@@ -1946,72 +1924,70 @@ export function ProjectHubBoardTab(props: {
               onPress={() => onBoardStateChange((prev) => setBoardSearchQuery(prev, ""))}
             />
           ) : null}
-        </ScrollView>
-
-        <View className="shrink-0 flex-row items-center gap-1">
           {boardView === "tasks" && canGroomBoard && groomSuggestionCount > 0 ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={gt`Groom Board (${{ count: groomSuggestionCount }})`}
               hitSlop={6}
               onPress={handleOpenGroomSheet}
-              className="px-1.5 py-1 active:opacity-70"
+              className="shrink-0 px-1.5 py-1 active:opacity-70"
             >
-              <Text textRole="caption" className="font-t3-semibold text-accent">
+              <Text textRole="caption" className="font-t3-semibold text-primary-text">
                 {gt`Groom (${{ count: groomSuggestionCount }})`}
               </Text>
             </Pressable>
           ) : null}
-          {!hasExternalChromeControls ? (
-            <>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={
-                  searchOpen ? gt`Close search` : gt`Search board tasks and posts`
-                }
-                hitSlop={6}
-                onPress={() => setSearchOpen(!searchOpen)}
-                className={
-                  searchOpen || boardFilter.hasSearchQuery
-                    ? "size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
-                    : "size-8 items-center justify-center rounded-full active:opacity-70"
-                }
-              >
-                <SymbolView
-                  name="magnifyingglass"
-                  size={15}
-                  tintColorClassName={
-                    searchOpen || boardFilter.hasSearchQuery
-                      ? "accent-accent"
-                      : "accent-foreground-muted"
-                  }
-                />
-              </Pressable>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={gt`Filter and sort tasks`}
-                hitSlop={6}
-                onPress={() => setFilterSheetOpen(true)}
-                className={
-                  hasActiveFilterControls
-                    ? "size-8 items-center justify-center rounded-full bg-subtle active:opacity-70"
-                    : "size-8 items-center justify-center rounded-full active:opacity-70"
-                }
-              >
-                <SymbolView
-                  name={
-                    hasActiveFilterControls
-                      ? "line.3.horizontal.decrease.circle.fill"
-                      : "slider.horizontal.3"
-                  }
-                  size={15}
-                  tintColorClassName={
-                    hasActiveFilterControls ? "accent-accent" : "accent-foreground-muted"
-                  }
-                />
-              </Pressable>
-            </>
-          ) : null}
+        </ScrollView>
+
+        <View className="shrink-0 flex-row items-center gap-1 border-l border-border-subtle pl-1.5">
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: searchOpen || boardFilter.hasSearchQuery }}
+            accessibilityLabel={searchOpen ? gt`Close search` : gt`Search board tasks and posts`}
+            hitSlop={6}
+            onPress={() => setSearchOpen((open) => !open)}
+            className={
+              searchOpen || boardFilter.hasSearchQuery
+                ? "size-8 items-center justify-center rounded-full bg-primary/15 active:opacity-70"
+                : "size-8 items-center justify-center rounded-full active:opacity-70"
+            }
+          >
+            <SymbolView
+              name="magnifyingglass"
+              size={15}
+              tintColorClassName={
+                searchOpen || boardFilter.hasSearchQuery
+                  ? "accent-primary-text"
+                  : "accent-foreground-muted"
+              }
+            />
+          </Pressable>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityState={{ selected: hasActiveFilterControls || filterSheetOpen }}
+            accessibilityLabel={gt`Filter and sort tasks`}
+            hitSlop={6}
+            onPress={() => setFilterSheetOpen(true)}
+            className={
+              hasActiveFilterControls || filterSheetOpen
+                ? "size-8 items-center justify-center rounded-full bg-primary/15 active:opacity-70"
+                : "size-8 items-center justify-center rounded-full active:opacity-70"
+            }
+          >
+            <SymbolView
+              name={
+                hasActiveFilterControls
+                  ? "line.3.horizontal.decrease.circle.fill"
+                  : "slider.horizontal.3"
+              }
+              size={15}
+              tintColorClassName={
+                hasActiveFilterControls || filterSheetOpen
+                  ? "accent-primary-text"
+                  : "accent-foreground-muted"
+              }
+            />
+          </Pressable>
         </View>
       </View>
 
@@ -2037,7 +2013,7 @@ export function ProjectHubBoardTab(props: {
             onPress={() => setSearchOpen(false)}
             className="px-1 py-1 active:opacity-70"
           >
-            <Text textRole="footnote" className="font-t3-medium text-accent">
+            <Text textRole="footnote" className="font-t3-medium text-primary-text">
               <T>Cancel</T>
             </Text>
           </Pressable>
@@ -2190,7 +2166,7 @@ export function ProjectHubBoardTab(props: {
                       onPress={() => onBoardStateChange(clearBoardLabelFilters)}
                       className="active:opacity-70"
                     >
-                      <Text textRole="caption" className="font-t3-medium text-accent">
+                      <Text textRole="caption" className="font-t3-medium text-primary-text">
                         <T>Clear</T>
                       </Text>
                     </Pressable>

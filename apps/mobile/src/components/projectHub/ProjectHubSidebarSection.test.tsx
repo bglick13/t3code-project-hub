@@ -276,8 +276,11 @@ it("renders enabled Hubs alphabetically with task summaries, urgent red badges, 
     expect(onOpenProjectHub).toHaveBeenCalledWith(ENV_ID, ALPHA_ID);
 
     // "Show all 5" expands the 5th Hub ("Gamma"), then "Show less" collapses back to 4.
+    // Both interactive controls use the themed primary-text token rather than undefined text-accent.
     const showAllButton = container.querySelector<HTMLButtonElement>('[aria-label="Show all 5"]');
     expect(showAllButton).not.toBeNull();
+    expect(showAllButton!.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
+    expect(showAllButton!.querySelector('[data-class*="text-accent"]')).toBeNull();
     await act(async () => {
       showAllButton!.click();
     });
@@ -286,6 +289,8 @@ it("renders enabled Hubs alphabetically with task summaries, urgent red badges, 
       '[aria-label="Show fewer hubs"]',
     );
     expect(showLessButton).not.toBeNull();
+    expect(showLessButton!.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
+    expect(showLessButton!.querySelector('[data-class*="text-accent"]')).toBeNull();
     await act(async () => {
       showLessButton!.click();
     });
@@ -299,6 +304,8 @@ it("renders enabled Hubs alphabetically with task summaries, urgent red badges, 
       '[aria-label="Set up a Hub for No Hub Yet"]',
     );
     expect(setupRow).not.toBeNull();
+    expect(setupRow!.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
+    expect(setupRow!.querySelector('[data-class*="text-accent"]')).toBeNull();
     await act(async () => {
       setupRow!.click();
     });

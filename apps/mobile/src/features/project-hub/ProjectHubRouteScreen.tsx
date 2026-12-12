@@ -13,7 +13,6 @@ import { ProjectHubOnboarding } from "../../components/projectHub/ProjectHubOnbo
 import {
   ProjectHubUnsupportedState,
   ProjectHubWorkspace,
-  type ProjectHubBoardChromeState,
 } from "../../components/projectHub/ProjectHubWorkspace";
 import type { ProjectHubMobileTab } from "../../components/projectHub/projectHubLayout";
 import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
@@ -84,14 +83,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     reportFailure: false,
   });
   const [waking, setWaking] = useState(false);
-  const [boardSearchOpen, setBoardSearchOpen] = useState(false);
-  const [boardFilterSheetOpen, setBoardFilterSheetOpen] = useState(false);
   const [hubSettingsOpen, setHubSettingsOpen] = useState(false);
-  const [boardChromeState, setBoardChromeState] = useState<ProjectHubBoardChromeState>({
-    active: false,
-    hasSearchQuery: false,
-    hasActiveFilters: false,
-  });
 
   const allThreads = useThreadShells();
   const projectHubUnsupported = serverConfigUnsupported || live.data?.status === "unsupported";
@@ -144,30 +136,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
     );
   };
 
-  const boardControlsVisible = isEnabled && boardChromeState.active;
   const appBarActions: AppBarAction[] = [
-    ...(boardControlsVisible
-      ? [
-          {
-            accessibilityLabel: boardSearchOpen
-              ? gt`Close search`
-              : gt`Search board tasks and posts`,
-            icon: "magnifyingglass" as const,
-            selected: boardSearchOpen || boardChromeState.hasSearchQuery,
-            separateBackground: false,
-            onPress: () => setBoardSearchOpen((open) => !open),
-          },
-          {
-            accessibilityLabel: gt`Filter and sort tasks`,
-            icon: boardChromeState.hasActiveFilters
-              ? ("line.3.horizontal.decrease.circle.fill" as const)
-              : ("slider.horizontal.3" as const),
-            selected: boardChromeState.hasActiveFilters || boardFilterSheetOpen,
-            separateBackground: false,
-            onPress: () => setBoardFilterSheetOpen(true),
-          },
-        ]
-      : []),
     ...(isEnabled && canWake
       ? [
           {
@@ -175,7 +144,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             icon: "bolt.circle" as const,
             loading: waking,
             disabled: waking,
-            separateBackground: !boardControlsVisible,
+            separateBackground: true,
             onPress: () => void handleWake(),
           },
         ]
@@ -186,7 +155,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             accessibilityLabel: gt`Hub settings`,
             icon: "gearshape" as const,
             selected: hubSettingsOpen,
-            separateBackground: !boardControlsVisible,
+            separateBackground: true,
             onPress: () => setHubSettingsOpen(true),
           },
         ]
@@ -195,7 +164,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             {
               accessibilityLabel: gt`Project settings for ${{ project: projectName }}`,
               icon: "gearshape" as const,
-              separateBackground: !boardControlsVisible,
+              separateBackground: true,
               onPress: handleOpenProjectSettings,
             },
           ]
@@ -270,13 +239,8 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
               taskId: props.route.params.taskId,
               linkEventId: props.route.params.linkEventId,
             }}
-            boardSearchOpen={boardSearchOpen}
-            onBoardSearchOpenChange={setBoardSearchOpen}
-            boardFilterSheetOpen={boardFilterSheetOpen}
-            onBoardFilterSheetOpenChange={setBoardFilterSheetOpen}
             hubSettingsOpen={hubSettingsOpen}
             onHubSettingsOpenChange={setHubSettingsOpen}
-            onBoardChromeStateChange={setBoardChromeState}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}
             onOpenProjectSettings={project !== null ? handleOpenProjectSettings : undefined}

@@ -541,7 +541,7 @@ export function CoordinatorOutboxQuestions(props: {
                           onPress={() => toggleBodyExpanded(message.id)}
                           className="self-start active:opacity-70"
                         >
-                          <Text textRole="caption" className="font-t3-medium text-accent">
+                          <Text textRole="caption" className="font-t3-medium text-primary-text">
                             {bodyExpanded ? <T>Show less</T> : <T>Read more</T>}
                           </Text>
                         </Pressable>

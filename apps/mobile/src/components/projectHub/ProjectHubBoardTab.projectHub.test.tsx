@@ -1,3 +1,5 @@
+import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import { expect, it } from "@effect/vitest";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
@@ -177,9 +179,15 @@ vi.mock("../StatusPill", () => ({
   StatusPill: ({ label }: { label: string }) => <span data-testid="status-pill">{label}</span>,
 }));
 vi.mock("../ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
-vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../ui/AppSymbol", () => ({
+  SymbolView: ({ name, tintColorClassName }: { name: string; tintColorClassName?: string }) => (
+    <span data-symbol={name} data-tint={tintColorClassName} />
+  ),
+}));
 vi.mock("../ui/AppText", () => ({
-  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppText: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <span data-class={className}>{children}</span>
+  ),
   AppTextInput: ({
     accessibilityLabel,
     value,
@@ -372,6 +380,7 @@ function makePost(
 function makeSnapshot(
   tasks: ReadonlyArray<ProjectBoardTask>,
   recentPosts: ReadonlyArray<ProjectBoardPost> = [],
+  overrides: Partial<ProjectHubSnapshot> = {},
 ): ProjectHubSnapshot {
   return {
     projectId: PROJECT_ID,
@@ -424,6 +433,7 @@ function makeSnapshot(
     recentDreamRuns: [],
     circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
     revision: 1,
+    ...overrides,
   };
 }
 
@@ -493,11 +503,53 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
 
   try {
     await act(async () => {
-      root.render(<BoardHarness snapshot={makeSnapshot(tasks)} onSelectThread={onSelectThread} />);
+      root.render(
+        <BoardHarness
+          snapshot={makeSnapshot(tasks, [], {
+            boardGroomingSummary: { suggestionCount: 2, detectedAt: FIXED_NOW },
+          })}
+          onSelectThread={onSelectThread}
+        />,
+      );
     });
 
     // Search input is collapsed by default (0px until toggled).
     expect(container.querySelector('[data-testid="search-field"]')).toBeNull();
+
+    // Inline Search and Filter & sort controls render directly in the Board toolbar's pinned trailing
+    // group (outside the horizontal ScrollView) while Groom (N) scrolls with the toolbar chips and uses
+    // themed text-primary-text for dark/light contrast.
+    const initialSearchTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search board tasks and posts"]',
+    )!;
+    const initialFilterTrigger = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter and sort tasks"]',
+    )!;
+    expect(initialSearchTrigger).not.toBeNull();
+    expect(initialFilterTrigger).not.toBeNull();
+    expect(initialSearchTrigger.closest('[data-rn="scrollview"]')).toBeNull();
+    expect(initialFilterTrigger.closest('[data-rn="scrollview"]')).toBeNull();
+    const pinnedControlsGroup = initialSearchTrigger.parentElement!;
+    expect(pinnedControlsGroup).toBe(initialFilterTrigger.parentElement);
+    expect(pinnedControlsGroup.getAttribute("data-class")).toContain("shrink-0");
+    expect(
+      initialSearchTrigger
+        .querySelector('[data-symbol="magnifyingglass"]')
+        ?.getAttribute("data-tint"),
+    ).toBe("accent-foreground-muted");
+    expect(
+      initialFilterTrigger
+        .querySelector('[data-symbol="slider.horizontal.3"]')
+        ?.getAttribute("data-tint"),
+    ).toBe("accent-foreground-muted");
+
+    const groomButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Groom Board ("]',
+    );
+    expect(groomButton).not.toBeNull();
+    expect(groomButton!.closest('[data-rn="scrollview"]')).not.toBeNull();
+    expect(groomButton!.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
+    expect(groomButton!.querySelector('[data-class*="text-accent"]')).toBeNull();
 
     // Scannable grouped list rows show title, quiet metadata (#seq · Status · P1 / Round),
     // omit low-priority P3 noise, omit markdown blocks & inline action buttons on the list.
@@ -562,13 +614,27 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
     expect(onSelectThread).toHaveBeenCalledWith(WORKER_THREAD_ID);
     expect(container.querySelector('[role="dialog"][aria-label="Task #222"]')).toBeNull();
 
-    // 1 tap opens Search and filters tasks live.
+    // 1 tap opens Search and filters tasks live; active state tints with accent-primary-text and Cancel uses text-primary-text.
     const searchTrigger = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Search board tasks and posts"]',
     )!;
     await act(async () => {
       searchTrigger.click();
     });
+    const activeSearchTrigger = pinnedControlsGroup.querySelector<HTMLButtonElement>(
+      'button[aria-label="Close search"]',
+    )!;
+    expect(activeSearchTrigger.getAttribute("aria-selected")).toBe("true");
+    expect(
+      activeSearchTrigger
+        .querySelector('[data-symbol="magnifyingglass"]')
+        ?.getAttribute("data-tint"),
+    ).toBe("accent-primary-text");
+    const cancelSearchBtn = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Cancel",
+    )!;
+    expect(cancelSearchBtn).not.toBeNull();
+    expect(cancelSearchBtn.querySelector('[data-class*="text-primary-text"]')).not.toBeNull();
     const searchInput = container.querySelector<HTMLInputElement>('[data-testid="search-field"]')!;
     expect(searchInput).not.toBeNull();
     await act(async () => {
@@ -583,14 +649,20 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
       "#222",
     );
 
-    // Collapsing search while query is active keeps a 1-tap clear chip visible.
-    const closeSearch = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Close search"]',
-    )!;
+    // Collapsing search while query is active keeps a 1-tap clear chip visible and keeps Search tinted active.
     await act(async () => {
-      closeSearch.click();
+      cancelSearchBtn.click();
     });
     expect(container.querySelector('[data-testid="search-field"]')).toBeNull();
+    const reopenedSearchTrigger = pinnedControlsGroup.querySelector<HTMLButtonElement>(
+      'button[aria-label="Search board tasks and posts"]',
+    )!;
+    expect(reopenedSearchTrigger.getAttribute("aria-selected")).toBe("true");
+    expect(
+      reopenedSearchTrigger
+        .querySelector('[data-symbol="magnifyingglass"]')
+        ?.getAttribute("data-tint"),
+    ).toBe("accent-primary-text");
     const clearQueryChip = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Clear board search"]',
     )!;
@@ -632,6 +704,16 @@ it("collapses Board chrome by default, renders scannable grouped task rows witho
     expect(container.querySelector('[data-testid="board-list"]')?.textContent).not.toContain(
       "#222",
     );
+    // Active filter switches the inline Filter button to its filled icon with accent-primary-text tint.
+    const activeFilterTrigger = pinnedControlsGroup.querySelector<HTMLButtonElement>(
+      'button[aria-label="Filter and sort tasks"]',
+    )!;
+    expect(activeFilterTrigger.getAttribute("aria-selected")).toBe("true");
+    expect(
+      activeFilterTrigger
+        .querySelector('[data-symbol="line.3.horizontal.decrease.circle.fill"]')
+        ?.getAttribute("data-tint"),
+    ).toBe("accent-primary-text");
     // Active status filter stays visible inline on the single Board bar and clears in 1 tap.
     const clearStatusChip = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Clear status filter"]',
@@ -729,4 +811,23 @@ it("renders Task Detail Sheet replies in a virtualized LegendList and scrolls di
     act(() => root.unmount());
     vi.unstubAllGlobals();
   }
+});
+
+it("never references undefined text-accent or accent-accent tokens in mobile Project Hub sources", () => {
+  const directories = [
+    NodePath.resolve(import.meta.dirname, "."),
+    NodePath.resolve(import.meta.dirname, "../../features/project-hub"),
+  ];
+  const violations: string[] = [];
+  for (const dir of directories) {
+    for (const entry of NodeFS.readdirSync(dir)) {
+      if ((!entry.endsWith(".ts") && !entry.endsWith(".tsx")) || entry.includes(".test.")) continue;
+      const filePath = NodePath.join(dir, entry);
+      const source = NodeFS.readFileSync(filePath, "utf8");
+      if (/\b(?:text-accent|accent-accent)\b/.test(source)) {
+        violations.push(entry);
+      }
+    }
+  }
+  expect(violations).toEqual([]);
 });
