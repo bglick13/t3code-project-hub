@@ -16591,5 +16591,33 @@
   "70d8463b5e29aa03": ["Otwórz zadanie w trakcie: ", ["title"]],
   "7b91da4f4b25fe5c": ["Otwórz zaplanowane automatyzacje: ", ["title"]],
   "e671ae6616a998cc": "Przyznawanie…",
-  "bf5dba0be4b9a1ed": "+1 runda przeglądu"
+  "bf5dba0be4b9a1ed": "+1 runda przeglądu",
+  "07eb20f716deb3d4": "Project Hub jest już włączony dla tego folderu.",
+  "9341747f2145c584": "Nie udało się utworzyć projektu.",
+  "d2a954f12cb33602": "Tworzenie projektu…",
+  "5212fd31bdac98a4": "Tworzenie Huba…",
+  "58a12ec569e14688": "Ponów włączanie Huba",
+  "9cb7bc520d0f96a0": "Utwórz Hub",
+  "efc8f2f089d15d83": "Nowy Project Hub",
+  "73bbb2c24b1f14c2": "Istniejący projekt",
+  "216e31aa2e6a06b0": "Filtruj projekty",
+  "2eb9543d4d0ea10f": "Filtruj projekty…",
+  "44ef16f15cee8fc2": "Folder projektu",
+  "69000dea1dbf05a2": "Cel (opcjonalnie)",
+  "b183cff49cab3680": "Na czym ma się skupić ten Hub?",
+  "b22a5328a20debd6": "Dodaj do projektu stale aktywnego Coordinatora, wspólną pamięć i tablicę zadań.",
+  "ec4b03305fcb3462": "Każdy istniejący projekt ma już Hub. Przełącz na Nowy projekt, aby dodać folder.",
+  "a0b56f99c68336a1": "Każdy dostępny projekt ma już włączony Hub.",
+  "08ff4b5e32bc46b8": "Brak pasujących projektów.",
+  "cc5d2f5ce8ee576e": "Środowisko",
+  "bfd26c6102d0b50b": "Folder projektu",
+  "64fada4a72faa6c2": "Cel (opcjonalnie)",
+  "d1f1a7e58859d847": [
+    "Projekt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " został utworzony, ale włączenie jego Huba nie powiodło się"
+  ]
 }

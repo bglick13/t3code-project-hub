@@ -86,6 +86,7 @@ import {
   PinIcon,
   PinOffIcon,
   PlugIcon,
+  PlusIcon,
   Share2Icon,
   SquarePenIcon,
   TextSearchIcon,
@@ -321,10 +322,12 @@ import {
   resolveSidebarProjectHubTarget,
 } from "../sidebarProjectGrouping";
 import {
+  projectHubEnablePermittedEnvironmentsAtom,
   projectHubSummariesAcrossAtom,
   projectHubSummaryKey,
   requestProjectHubTabFocus,
 } from "./projectHub/projectHubUtils";
+import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
 import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { readPullRequestListPreferences } from "~/components/pullRequest/pullRequestListPreferences";
 import { readIssueListPreferences } from "~/components/issue/issueListPreferences";
@@ -604,9 +607,14 @@ function OpenCommandPaletteDialog(props: {
         serverConfigs.get(environmentId)?.environment.capabilities.projectHub === true,
     )
     .toSorted();
+  const projectHubEnvironmentIdsKey = JSON.stringify(projectHubEnvironmentIds);
   const projectHubSummaries = useAtomValue(
-    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+    projectHubSummariesAcrossAtom(projectHubEnvironmentIdsKey),
   );
+  const projectHubEnablePermittedIds = useAtomValue(
+    projectHubEnablePermittedEnvironmentsAtom(projectHubEnvironmentIdsKey),
+  );
+  const canCreateNewHub = projectHubEnablePermittedIds.size > 0;
   const canShareActiveThreadWithGuest = useAtomValue(
     canShareWithGuestAtom(activeThread?.environmentId ?? ("" as EnvironmentId)),
   );
@@ -2275,6 +2283,28 @@ function OpenCommandPaletteDialog(props: {
       (contextualProjectHubTarget === null ||
         enabledHubItems[0]!.value !==
           `action:project-hub:${contextualProjectHubTarget.environmentId}:${contextualProjectHubTarget.projectId}`));
+  if (canCreateNewHub) {
+    actionItems.push({
+      kind: "action",
+      value: "action:new-project-hub",
+      searchTerms: [
+        "new project hub",
+        "create project hub",
+        "project hub",
+        "hub",
+        "enable",
+        "coordinator",
+      ],
+      title: gt`New Project Hub`,
+      description: gt`Enable a Hub on an existing or new project`,
+      icon: <PlusIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        openNewProjectHubDialog({
+          preferredEnvironmentId: contextualProjectHubTarget?.environmentId ?? null,
+        });
+      },
+    });
+  }
   if (hasOtherEnabledHub) {
     actionItems.push({
       kind: "submenu",

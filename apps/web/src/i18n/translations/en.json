@@ -25399,5 +25399,34 @@
   "f40b900f5e690936": "Granting…",
   "d5d7fcd9a0a64295": "+1 review round",
   "4efa2e8deec49cbf": "Review policy",
-  "5ad3e35f6dd0d8fd": "Review policy"
+  "5ad3e35f6dd0d8fd": "Review policy",
+  "efc8f2f089d15d83": "New Project Hub",
+  "db8cdc9f73895d9c": "Enable a Hub on an existing or new project",
+  "07eb20f716deb3d4": "A Project Hub is already enabled for this folder.",
+  "9341747f2145c584": "Failed to create project.",
+  "d2a954f12cb33602": "Creating project…",
+  "5212fd31bdac98a4": "Creating Hub…",
+  "58a12ec569e14688": "Retry enabling Hub",
+  "9cb7bc520d0f96a0": "Create Hub",
+  "216e31aa2e6a06b0": "Filter projects",
+  "2eb9543d4d0ea10f": "Filter projects…",
+  "ae2c1e09f2e9ee3a": "Choose environment",
+  "b183cff49cab3680": "What should this Hub focus on?",
+  "b02ad341bc5b549a": "New Project Hub",
+  "b22a5328a20debd6": "Give a project an always-on Coordinator, shared memory, and a task board.",
+  "4727ef9cac943514": "Existing project",
+  "ce9a4284583ec40b": "New project",
+  "ec4b03305fcb3462": "Every existing project already has a Hub. Switch to New project to add a folder.",
+  "a0b56f99c68336a1": "Every available project already has a Hub enabled.",
+  "cc5d2f5ce8ee576e": "Environment",
+  "bfd26c6102d0b50b": "Project folder",
+  "64fada4a72faa6c2": "Goal (optional)",
+  "d1f1a7e58859d847": [
+    "Project ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " was created, but enabling its Hub failed"
+  ]
 }

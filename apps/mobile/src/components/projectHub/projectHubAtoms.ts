@@ -34,3 +34,30 @@ export const projectHubSummariesAcrossAtom = Atom.family((environmentIdsKey: str
     return map;
   }).pipe(Atom.withLabel(`mobile-project-hub:summaries-across:${environmentIdsKey}`));
 });
+
+const EMPTY_ENV_ID_SET: ReadonlySet<EnvironmentId> = new Set();
+const EMPTY_PROJECT_HUB_ENABLE_PERMITTED_ATOM = Atom.make(EMPTY_ENV_ID_SET).pipe(
+  Atom.withLabel("mobile-project-hub:enable-permitted-empty"),
+);
+
+export const projectHubEnablePermittedEnvironmentsAtom = Atom.family(
+  (environmentIdsKey: string) => {
+    const environmentIds = JSON.parse(environmentIdsKey) as EnvironmentId[];
+    if (environmentIds.length === 0) {
+      return EMPTY_PROJECT_HUB_ENABLE_PERMITTED_ATOM;
+    }
+    const sources = environmentIds.map((environmentId) => ({
+      environmentId,
+      atom: serverEnvironment.projectHubEnable.permissionAtom(environmentId),
+    }));
+    return Atom.make((get): ReadonlySet<EnvironmentId> => {
+      const permitted = new Set<EnvironmentId>();
+      for (const { environmentId, atom } of sources) {
+        if (get(atom)) {
+          permitted.add(environmentId);
+        }
+      }
+      return permitted;
+    }).pipe(Atom.withLabel(`mobile-project-hub:enable-permitted:${environmentIdsKey}`));
+  },
+);

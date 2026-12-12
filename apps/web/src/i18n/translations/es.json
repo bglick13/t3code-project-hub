@@ -25706,5 +25706,34 @@
   "f40b900f5e690936": "Concediendo…",
   "d5d7fcd9a0a64295": "+1 ronda de revisión",
   "4efa2e8deec49cbf": "Política de revisión",
-  "5ad3e35f6dd0d8fd": "Política de revisión"
+  "5ad3e35f6dd0d8fd": "Política de revisión",
+  "efc8f2f089d15d83": "Nuevo Project Hub",
+  "db8cdc9f73895d9c": "Activa un Hub en un proyecto existente o nuevo",
+  "07eb20f716deb3d4": "Ya hay un Project Hub activado para esta carpeta.",
+  "9341747f2145c584": "No se pudo crear el proyecto.",
+  "d2a954f12cb33602": "Creando proyecto…",
+  "5212fd31bdac98a4": "Creando Hub…",
+  "58a12ec569e14688": "Reintentar activar el Hub",
+  "9cb7bc520d0f96a0": "Crear Hub",
+  "216e31aa2e6a06b0": "Filtrar proyectos",
+  "2eb9543d4d0ea10f": "Filtrar proyectos…",
+  "ae2c1e09f2e9ee3a": "Elegir entorno",
+  "b183cff49cab3680": "¿En qué debería centrarse este Hub?",
+  "b02ad341bc5b549a": "Nuevo Project Hub",
+  "b22a5328a20debd6": "Dale a un proyecto un Coordinator siempre activo, memoria compartida y un tablero de tareas.",
+  "4727ef9cac943514": "Proyecto existente",
+  "ce9a4284583ec40b": "Nuevo proyecto",
+  "ec4b03305fcb3462": "Todos los proyectos existentes ya tienen un Hub. Cambia a Nuevo proyecto para añadir una carpeta.",
+  "a0b56f99c68336a1": "Todos los proyectos disponibles ya tienen un Hub activado.",
+  "cc5d2f5ce8ee576e": "Entorno",
+  "bfd26c6102d0b50b": "Carpeta del proyecto",
+  "64fada4a72faa6c2": "Objetivo (opcional)",
+  "d1f1a7e58859d847": [
+    "Se creó el proyecto ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", pero falló la activación de su Hub"
+  ]
 }

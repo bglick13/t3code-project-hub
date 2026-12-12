@@ -25533,5 +25533,34 @@
   "f40b900f5e690936": "Beviljar…",
   "d5d7fcd9a0a64295": "+1 granskningsrunda",
   "4efa2e8deec49cbf": "Granskningspolicy",
-  "5ad3e35f6dd0d8fd": "Granskningspolicy"
+  "5ad3e35f6dd0d8fd": "Granskningspolicy",
+  "efc8f2f089d15d83": "Ny Project Hub",
+  "db8cdc9f73895d9c": "Aktivera en Hub för ett befintligt eller nytt projekt",
+  "07eb20f716deb3d4": "En Project Hub är redan aktiverad för den här mappen.",
+  "9341747f2145c584": "Det gick inte att skapa projektet.",
+  "d2a954f12cb33602": "Skapar projekt…",
+  "5212fd31bdac98a4": "Skapar Hub…",
+  "58a12ec569e14688": "Försök aktivera Hub igen",
+  "9cb7bc520d0f96a0": "Skapa Hub",
+  "216e31aa2e6a06b0": "Filtrera projekt",
+  "2eb9543d4d0ea10f": "Filtrera projekt…",
+  "ae2c1e09f2e9ee3a": "Välj miljö",
+  "b183cff49cab3680": "Vad ska den här Huben fokusera på?",
+  "b02ad341bc5b549a": "Ny Project Hub",
+  "b22a5328a20debd6": "Ge ett projekt en alltid aktiv Coordinator, delat minne och en uppgiftstavla.",
+  "4727ef9cac943514": "Befintligt projekt",
+  "ce9a4284583ec40b": "Nytt projekt",
+  "ec4b03305fcb3462": "Alla befintliga projekt har redan en Hub. Byt till Nytt projekt för att lägga till en mapp.",
+  "a0b56f99c68336a1": "Alla tillgängliga projekt har redan en Hub aktiverad.",
+  "cc5d2f5ce8ee576e": "Miljö",
+  "bfd26c6102d0b50b": "Projektmapp",
+  "64fada4a72faa6c2": "Mål (valfritt)",
+  "d1f1a7e58859d847": [
+    "Projektet ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " skapades, men det gick inte att aktivera dess Hub"
+  ]
 }

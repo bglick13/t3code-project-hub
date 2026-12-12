@@ -15445,5 +15445,33 @@
   "70d8463b5e29aa03": ["Abrir tarea en progreso: ", ["title"]],
   "7b91da4f4b25fe5c": ["Abrir automatizaciones programadas: ", ["title"]],
   "e671ae6616a998cc": "Concediendo…",
-  "bf5dba0be4b9a1ed": "+1 ronda de revisión"
+  "bf5dba0be4b9a1ed": "+1 ronda de revisión",
+  "07eb20f716deb3d4": "Ya hay un Project Hub activado para esta carpeta.",
+  "9341747f2145c584": "No se pudo crear el proyecto.",
+  "d2a954f12cb33602": "Creando proyecto…",
+  "5212fd31bdac98a4": "Creando Hub…",
+  "58a12ec569e14688": "Reintentar activar el Hub",
+  "9cb7bc520d0f96a0": "Crear Hub",
+  "efc8f2f089d15d83": "Nuevo Project Hub",
+  "73bbb2c24b1f14c2": "Proyecto existente",
+  "216e31aa2e6a06b0": "Filtrar proyectos",
+  "2eb9543d4d0ea10f": "Filtrar proyectos…",
+  "44ef16f15cee8fc2": "Carpeta del proyecto",
+  "69000dea1dbf05a2": "Objetivo (opcional)",
+  "b183cff49cab3680": "¿En qué debería centrarse este Hub?",
+  "b22a5328a20debd6": "Dale a un proyecto un Coordinator siempre activo, memoria compartida y un tablero de tareas.",
+  "ec4b03305fcb3462": "Todos los proyectos existentes ya tienen un Hub. Cambia a Nuevo proyecto para añadir una carpeta.",
+  "a0b56f99c68336a1": "Todos los proyectos disponibles ya tienen un Hub activado.",
+  "08ff4b5e32bc46b8": "No hay proyectos coincidentes.",
+  "cc5d2f5ce8ee576e": "Entorno",
+  "bfd26c6102d0b50b": "Carpeta del proyecto",
+  "64fada4a72faa6c2": "Objetivo (opcional)",
+  "d1f1a7e58859d847": [
+    "Se creó el proyecto ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    ", pero falló la activación de su Hub"
+  ]
 }

@@ -330,11 +330,13 @@ import {
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
 import {
+  projectHubEnablePermittedEnvironmentsAtom,
   projectHubSummariesAcrossAtom,
   projectHubSummariesLoadedAcrossAtom,
   projectHubSummaryKey,
   type ProjectHubTab,
 } from "./projectHub/projectHubUtils";
+import { openNewProjectHubDialog } from "./projectHub/NewProjectHubDialog";
 import { SidebarHubSection, SidebarHubSetupCard } from "./sidebar/SidebarHubSection";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import {
@@ -1153,16 +1155,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const [scrollActiveSearchResult, setScrollActiveSearchResult] = useState(true);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
-  const projectHubEnvironmentIds = connectedEnvironmentIds.filter(
-    (environmentId) =>
-      serverConfigs.get(environmentId)?.environment?.capabilities?.projectHub === true,
-  );
+  const projectHubEnvironmentIds = connectedEnvironmentIds
+    .filter(
+      (environmentId) =>
+        serverConfigs.get(environmentId)?.environment?.capabilities?.projectHub === true,
+    )
+    .toSorted();
+  const projectHubEnvironmentIdsKey = JSON.stringify(projectHubEnvironmentIds);
   const projectHubSummaries = useAtomValue(
-    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+    projectHubSummariesAcrossAtom(projectHubEnvironmentIdsKey),
   );
   const projectHubSummariesLoaded = useAtomValue(
-    projectHubSummariesLoadedAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+    projectHubSummariesLoadedAcrossAtom(projectHubEnvironmentIdsKey),
   );
+  const projectHubEnablePermittedIds = useAtomValue(
+    projectHubEnablePermittedEnvironmentsAtom(projectHubEnvironmentIdsKey),
+  );
+  const canCreateNewHub = projectHubEnablePermittedIds.size > 0;
   const projectHubRouteKey = useProjectHubRouteKey();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
@@ -3955,11 +3964,21 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
-          {!isSearchingThreads && hubEntries.length > 0 ? (
+          {!isSearchingThreads && (hubEntries.length > 0 || canCreateNewHub) ? (
             <SidebarHubSection
               entries={hubEntries}
               activeKey={projectHubRouteKey}
               onOpen={openProjectHubRef}
+              onNewHub={
+                canCreateNewHub
+                  ? () => {
+                      if (isMobile) setOpenMobile(false);
+                      openNewProjectHubDialog({
+                        preferredEnvironmentId: preferredHubProjectRef?.environmentId ?? null,
+                      });
+                    }
+                  : undefined
+              }
             />
           ) : null}
           {!isSearchingThreads && hubSetupGroup ? (

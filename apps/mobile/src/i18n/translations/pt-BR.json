@@ -15420,5 +15420,33 @@
   "70d8463b5e29aa03": ["Abrir tarefa em progresso: ", ["title"]],
   "7b91da4f4b25fe5c": ["Abrir automações agendadas: ", ["title"]],
   "e671ae6616a998cc": "Concedendo…",
-  "bf5dba0be4b9a1ed": "+1 rodada de revisão"
+  "bf5dba0be4b9a1ed": "+1 rodada de revisão",
+  "07eb20f716deb3d4": "Um Project Hub já está ativado para esta pasta.",
+  "9341747f2145c584": "Falha ao criar o projeto.",
+  "d2a954f12cb33602": "Criando projeto…",
+  "5212fd31bdac98a4": "Criando Hub…",
+  "58a12ec569e14688": "Tentar ativar o Hub novamente",
+  "9cb7bc520d0f96a0": "Criar Hub",
+  "efc8f2f089d15d83": "Novo Project Hub",
+  "73bbb2c24b1f14c2": "Projeto existente",
+  "216e31aa2e6a06b0": "Filtrar projetos",
+  "2eb9543d4d0ea10f": "Filtrar projetos…",
+  "44ef16f15cee8fc2": "Pasta do projeto",
+  "69000dea1dbf05a2": "Objetivo (opcional)",
+  "b183cff49cab3680": "Em que este Hub deve se concentrar?",
+  "b22a5328a20debd6": "Dê a um projeto um Coordinator sempre ativo, memória compartilhada e um quadro de tarefas.",
+  "ec4b03305fcb3462": "Todos os projetos existentes já têm um Hub. Mude para Novo projeto para adicionar uma pasta.",
+  "a0b56f99c68336a1": "Todos os projetos disponíveis já têm um Hub ativado.",
+  "08ff4b5e32bc46b8": "Nenhum projeto correspondente.",
+  "cc5d2f5ce8ee576e": "Ambiente",
+  "bfd26c6102d0b50b": "Pasta do projeto",
+  "64fada4a72faa6c2": "Objetivo (opcional)",
+  "d1f1a7e58859d847": [
+    "O projeto ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " foi criado, mas falhou ao ativar o Hub"
+  ]
 }

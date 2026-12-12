@@ -10,12 +10,17 @@ import { Pressable, View } from "react-native";
 
 import { cn } from "../../lib/cn";
 import { useQuietThreadShell, useServerConfigs } from "../../state/entities";
+import { useEnvironments } from "../../state/environments";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text } from "../ui/AppText";
-import { projectHubSummariesAcrossAtom } from "./projectHubAtoms";
+import { NewProjectHubSheet } from "./NewProjectHubSheet";
+import {
+  projectHubEnablePermittedEnvironmentsAtom,
+  projectHubSummariesAcrossAtom,
+} from "./projectHubAtoms";
 import {
   filterProjectHubSupportedEnvironmentIds,
   projectHubSummaryKey,
@@ -127,10 +132,19 @@ export function ProjectHubSidebarSection(props: {
 }) {
   const gt = useGT();
   const serverConfigs = useServerConfigs();
+  const { environments } = useEnvironments();
   const supportedEnvironmentIds = filterProjectHubSupportedEnvironmentIds(serverConfigs);
   const supportedSet = new Set(supportedEnvironmentIds);
   const summariesKey = JSON.stringify(supportedEnvironmentIds);
   const summaries = useAtomValue(projectHubSummariesAcrossAtom(summariesKey));
+  const connectedSupportedEnvironmentIds = environments
+    .filter((env) => env.connection.phase === "connected" && supportedSet.has(env.environmentId))
+    .map((env) => env.environmentId)
+    .sort();
+  const enablePermittedIds = useAtomValue(
+    projectHubEnablePermittedEnvironmentsAtom(JSON.stringify(connectedSupportedEnvironmentIds)),
+  );
+  const canCreateNewHub = enablePermittedIds.size > 0;
 
   const preferencesResult = useAtomValue(mobilePreferencesAtom);
   const savePreferences = useAtomCommand(saveMobilePreferences, { reportFailure: false });
@@ -138,6 +152,7 @@ export function ProjectHubSidebarSection(props: {
     ? (preferencesResult.value.sidebarHubsExpanded ?? true)
     : true;
   const [showAll, setShowAll] = useState(false);
+  const [newHubSheetOpen, setNewHubSheetOpen] = useState(false);
 
   if (supportedEnvironmentIds.length === 0) {
     return null;
@@ -162,7 +177,7 @@ export function ProjectHubSidebarSection(props: {
         }) ?? null)
       : null;
 
-  if (enabledEntries.length === 0 && setupCandidate === null) {
+  if (enabledEntries.length === 0 && setupCandidate === null && !canCreateNewHub) {
     return null;
   }
 
@@ -183,51 +198,64 @@ export function ProjectHubSidebarSection(props: {
 
   return (
     <View className="px-4 pb-3">
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        accessibilityLabel={gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
-        onPress={handleToggleExpanded}
-        className="flex-row items-center justify-between gap-2 px-1 py-1.5 active:opacity-70"
-      >
-        <View className="flex-row items-center gap-1.5">
-          <SymbolView
-            name={expanded ? "chevron.down" : "chevron.right"}
-            size={12}
-            tintColorClassName="accent-foreground-muted"
-          />
-          <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
-            {gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
-          </Text>
-        </View>
-        {!expanded && enabledEntries.length > 0 ? (
+      <View className="flex-row items-center justify-between gap-1">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded }}
+          accessibilityLabel={gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
+          onPress={handleToggleExpanded}
+          className="flex-1 flex-row items-center justify-between gap-2 px-1 py-1.5 active:opacity-70"
+        >
           <View className="flex-row items-center gap-1.5">
-            <Text textRole="caption" className="text-foreground-muted">
-              {enabledEntries.length}
+            <SymbolView
+              name={expanded ? "chevron.down" : "chevron.right"}
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+            />
+            <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
+              {gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
             </Text>
-            {totalUnread > 0 ? (
-              <View
-                className={cn(
-                  "min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5",
-                  totalUrgent > 0 ? "bg-danger" : "bg-warning",
-                )}
-              >
-                <Text
-                  textRole="micro"
+          </View>
+          {!expanded && enabledEntries.length > 0 ? (
+            <View className="flex-row items-center gap-1.5">
+              <Text textRole="caption" className="text-foreground-muted">
+                {enabledEntries.length}
+              </Text>
+              {totalUnread > 0 ? (
+                <View
                   className={cn(
-                    "font-t3-bold",
-                    totalUrgent > 0 ? "text-danger-foreground" : "text-warning-foreground",
+                    "min-w-[20px] items-center justify-center rounded-full px-1.5 py-0.5",
+                    totalUrgent > 0 ? "bg-danger" : "bg-warning",
                   )}
                 >
-                  {totalUnread}
-                </Text>
-              </View>
-            ) : null}
-          </View>
+                  <Text
+                    textRole="micro"
+                    className={cn(
+                      "font-t3-bold",
+                      totalUrgent > 0 ? "text-danger-foreground" : "text-warning-foreground",
+                    )}
+                  >
+                    {totalUnread}
+                  </Text>
+                </View>
+              ) : null}
+            </View>
+          ) : null}
+        </Pressable>
+        {canCreateNewHub ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt`New Project Hub`}
+            hitSlop={8}
+            onPress={() => setNewHubSheetOpen(true)}
+            className="size-7 items-center justify-center rounded-md active:opacity-70"
+          >
+            <SymbolView name="plus" size={14} tintColorClassName="accent-foreground-muted" />
+          </Pressable>
         ) : null}
-      </Pressable>
+      </View>
 
-      {expanded ? (
+      {expanded && (visibleEntries.length > 0 || setupCandidate !== null) ? (
         <View className="overflow-hidden rounded-2xl border border-border-subtle bg-card">
           {visibleEntries.map((entry, index) => (
             <HubSidebarRow
@@ -285,6 +313,19 @@ export function ProjectHubSidebarSection(props: {
             </Pressable>
           ) : null}
         </View>
+      ) : null}
+
+      {newHubSheetOpen ? (
+        <NewProjectHubSheet
+          projects={props.projects}
+          summaries={summaries}
+          preferredEnvironmentId={props.scopedProjects?.[0]?.environmentId ?? null}
+          onClose={() => setNewHubSheetOpen(false)}
+          onOpenProjectHub={(environmentId, projectId) => {
+            setNewHubSheetOpen(false);
+            props.onOpenProjectHub(environmentId, projectId);
+          }}
+        />
       ) : null}
     </View>
   );

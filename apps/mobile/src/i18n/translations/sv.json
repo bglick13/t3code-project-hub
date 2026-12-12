@@ -15273,5 +15273,33 @@
   "70d8463b5e29aa03": ["Öppna pågående uppgift: ", ["title"]],
   "7b91da4f4b25fe5c": ["Öppna schemalagda automatiseringar: ", ["title"]],
   "e671ae6616a998cc": "Beviljar…",
-  "bf5dba0be4b9a1ed": "+1 granskningsrunda"
+  "bf5dba0be4b9a1ed": "+1 granskningsrunda",
+  "07eb20f716deb3d4": "En Project Hub är redan aktiverad för den här mappen.",
+  "9341747f2145c584": "Det gick inte att skapa projektet.",
+  "d2a954f12cb33602": "Skapar projekt…",
+  "5212fd31bdac98a4": "Skapar Hub…",
+  "58a12ec569e14688": "Försök aktivera Hub igen",
+  "9cb7bc520d0f96a0": "Skapa Hub",
+  "efc8f2f089d15d83": "Ny Project Hub",
+  "73bbb2c24b1f14c2": "Befintligt projekt",
+  "216e31aa2e6a06b0": "Filtrera projekt",
+  "2eb9543d4d0ea10f": "Filtrera projekt…",
+  "44ef16f15cee8fc2": "Projektmapp",
+  "69000dea1dbf05a2": "Mål (valfritt)",
+  "b183cff49cab3680": "Vad ska den här Huben fokusera på?",
+  "b22a5328a20debd6": "Ge ett projekt en alltid aktiv Coordinator, delat minne och en uppgiftstavla.",
+  "ec4b03305fcb3462": "Alla befintliga projekt har redan en Hub. Byt till Nytt projekt för att lägga till en mapp.",
+  "a0b56f99c68336a1": "Alla tillgängliga projekt har redan en Hub aktiverad.",
+  "08ff4b5e32bc46b8": "Inga matchande projekt.",
+  "cc5d2f5ce8ee576e": "Miljö",
+  "bfd26c6102d0b50b": "Projektmapp",
+  "64fada4a72faa6c2": "Mål (valfritt)",
+  "d1f1a7e58859d847": [
+    "Projektet ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " skapades, men det gick inte att aktivera dess Hub"
+  ]
 }

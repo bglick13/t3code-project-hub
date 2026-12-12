@@ -15485,5 +15485,33 @@
   "70d8463b5e29aa03": ["Ouvrir la tâche en cours : ", ["title"]],
   "7b91da4f4b25fe5c": ["Ouvrir les automatisations planifiées : ", ["title"]],
   "e671ae6616a998cc": "Attribution…",
-  "bf5dba0be4b9a1ed": "+1 tour de revue"
+  "bf5dba0be4b9a1ed": "+1 tour de revue",
+  "07eb20f716deb3d4": "Un Project Hub est déjà activé pour ce dossier.",
+  "9341747f2145c584": "Impossible de créer le projet.",
+  "d2a954f12cb33602": "Création du projet…",
+  "5212fd31bdac98a4": "Création du Hub…",
+  "58a12ec569e14688": "Réessayer d’activer le Hub",
+  "9cb7bc520d0f96a0": "Créer un Hub",
+  "efc8f2f089d15d83": "Nouveau Project Hub",
+  "73bbb2c24b1f14c2": "Projet existant",
+  "216e31aa2e6a06b0": "Filtrer les projets",
+  "2eb9543d4d0ea10f": "Filtrer les projets…",
+  "44ef16f15cee8fc2": "Dossier du projet",
+  "69000dea1dbf05a2": "Objectif (facultatif)",
+  "b183cff49cab3680": "Sur quoi ce Hub doit-il se concentrer ?",
+  "b22a5328a20debd6": "Dotez un projet d’un Coordinator toujours actif, d’une mémoire partagée et d’un tableau de tâches.",
+  "ec4b03305fcb3462": "Tous les projets existants disposent déjà d’un Hub. Passez à Nouveau projet pour ajouter un dossier.",
+  "a0b56f99c68336a1": "Tous les projets disponibles ont déjà un Hub activé.",
+  "08ff4b5e32bc46b8": "Aucun projet correspondant.",
+  "cc5d2f5ce8ee576e": "Environnement",
+  "bfd26c6102d0b50b": "Dossier du projet",
+  "64fada4a72faa6c2": "Objectif (facultatif)",
+  "d1f1a7e58859d847": [
+    "Le projet ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " a été créé, mais l’activation de son Hub a échoué"
+  ]
 }

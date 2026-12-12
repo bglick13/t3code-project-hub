@@ -25779,5 +25779,34 @@
   "f40b900f5e690936": "Wird gewährt…",
   "d5d7fcd9a0a64295": "+1 Review-Runde",
   "4efa2e8deec49cbf": "Review-Richtlinie",
-  "5ad3e35f6dd0d8fd": "Review-Richtlinie"
+  "5ad3e35f6dd0d8fd": "Review-Richtlinie",
+  "efc8f2f089d15d83": "Neuer Project Hub",
+  "db8cdc9f73895d9c": "Hub für ein bestehendes oder neues Projekt aktivieren",
+  "07eb20f716deb3d4": "Für diesen Ordner ist bereits ein Project Hub aktiviert.",
+  "9341747f2145c584": "Projekt konnte nicht erstellt werden.",
+  "d2a954f12cb33602": "Projekt wird erstellt…",
+  "5212fd31bdac98a4": "Hub wird erstellt…",
+  "58a12ec569e14688": "Hub-Aktivierung wiederholen",
+  "9cb7bc520d0f96a0": "Hub erstellen",
+  "216e31aa2e6a06b0": "Projekte filtern",
+  "2eb9543d4d0ea10f": "Projekte filtern…",
+  "ae2c1e09f2e9ee3a": "Umgebung wählen",
+  "b183cff49cab3680": "Worauf soll sich dieser Hub konzentrieren?",
+  "b02ad341bc5b549a": "Neuer Project Hub",
+  "b22a5328a20debd6": "Verleihe einem Projekt einen ständig aktiven Coordinator, gemeinsamen Speicher und ein Aufgabenboard.",
+  "4727ef9cac943514": "Bestehendes Projekt",
+  "ce9a4284583ec40b": "Neues Projekt",
+  "ec4b03305fcb3462": "Jedes bestehende Projekt hat bereits einen Hub. Wechsle zu „Neues Projekt“, um einen Ordner hinzuzufügen.",
+  "a0b56f99c68336a1": "Für jedes verfügbare Projekt ist bereits ein Hub aktiviert.",
+  "cc5d2f5ce8ee576e": "Umgebung",
+  "bfd26c6102d0b50b": "Projektordner",
+  "64fada4a72faa6c2": "Ziel (optional)",
+  "d1f1a7e58859d847": [
+    "Projekt ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " wurde erstellt, aber die Aktivierung des Hubs ist fehlgeschlagen"
+  ]
 }

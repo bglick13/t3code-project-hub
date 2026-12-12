@@ -25705,5 +25705,34 @@
   "f40b900f5e690936": "Concedendo…",
   "d5d7fcd9a0a64295": "+1 rodada de revisão",
   "4efa2e8deec49cbf": "Política de revisão",
-  "5ad3e35f6dd0d8fd": "Política de revisão"
+  "5ad3e35f6dd0d8fd": "Política de revisão",
+  "efc8f2f089d15d83": "Novo Project Hub",
+  "db8cdc9f73895d9c": "Ativar um Hub em um projeto existente ou novo",
+  "07eb20f716deb3d4": "Um Project Hub já está ativado para esta pasta.",
+  "9341747f2145c584": "Falha ao criar o projeto.",
+  "d2a954f12cb33602": "Criando projeto…",
+  "5212fd31bdac98a4": "Criando Hub…",
+  "58a12ec569e14688": "Tentar ativar o Hub novamente",
+  "9cb7bc520d0f96a0": "Criar Hub",
+  "216e31aa2e6a06b0": "Filtrar projetos",
+  "2eb9543d4d0ea10f": "Filtrar projetos…",
+  "ae2c1e09f2e9ee3a": "Escolher ambiente",
+  "b183cff49cab3680": "Em que este Hub deve se concentrar?",
+  "b02ad341bc5b549a": "Novo Project Hub",
+  "b22a5328a20debd6": "Dê a um projeto um Coordinator sempre ativo, memória compartilhada e um quadro de tarefas.",
+  "4727ef9cac943514": "Projeto existente",
+  "ce9a4284583ec40b": "Novo projeto",
+  "ec4b03305fcb3462": "Todos os projetos existentes já têm um Hub. Mude para Novo projeto para adicionar uma pasta.",
+  "a0b56f99c68336a1": "Todos os projetos disponíveis já têm um Hub ativado.",
+  "cc5d2f5ce8ee576e": "Ambiente",
+  "bfd26c6102d0b50b": "Pasta do projeto",
+  "64fada4a72faa6c2": "Objetivo (opcional)",
+  "d1f1a7e58859d847": [
+    "O projeto ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " foi criado, mas falhou ao ativar o Hub"
+  ]
 }

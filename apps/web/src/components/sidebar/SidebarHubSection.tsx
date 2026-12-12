@@ -6,7 +6,7 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ScopedProjectRef } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
-import { OrbitIcon, XIcon } from "lucide-react";
+import { OrbitIcon, PlusIcon, XIcon } from "lucide-react";
 import { Schema } from "effect";
 import { memo } from "react";
 
@@ -39,6 +39,7 @@ export const SidebarHubSection = memo(function SidebarHubSection(props: {
     projectRef: ScopedProjectRef,
     options?: { readonly tab?: ProjectHubTab | undefined },
   ) => void;
+  onNewHub?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useLocalStorage(HUBS_EXPANDED_KEY, true, Schema.Boolean);
@@ -56,28 +57,42 @@ export const SidebarHubSection = memo(function SidebarHubSection(props: {
   }
   return (
     <section aria-label={gt`Project Hubs`} className="mb-2">
-      <div className="mx-0.5">
-        <CollapsibleSectionHeader
-          expanded={expanded}
-          onClick={() => setExpanded(!expanded)}
-          data-testid="sidebar-hubs-toggle"
-          accessory={
-            expanded ? undefined : (
-              <span className="flex items-center gap-1.5">
-                <span className="font-normal tabular-nums">{props.entries.length}</span>
-                {unreadCount > 0 ? (
-                  <Badge variant={urgentCount > 0 ? "destructive" : "warning"} size="sm">
-                    {unreadCount}
-                  </Badge>
-                ) : null}
-              </span>
-            )
-          }
-        >
-          {gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
-        </CollapsibleSectionHeader>
+      <div className="mx-0.5 flex items-center gap-0.5">
+        <div className="min-w-0 flex-1">
+          <CollapsibleSectionHeader
+            expanded={expanded}
+            onClick={() => setExpanded(!expanded)}
+            data-testid="sidebar-hubs-toggle"
+            accessory={
+              expanded || props.entries.length === 0 ? undefined : (
+                <span className="flex items-center gap-1.5">
+                  <span className="font-normal tabular-nums">{props.entries.length}</span>
+                  {unreadCount > 0 ? (
+                    <Badge variant={urgentCount > 0 ? "destructive" : "warning"} size="sm">
+                      {unreadCount}
+                    </Badge>
+                  ) : null}
+                </span>
+              )
+            }
+          >
+            {gt({ context: "sidebar section listing Project Hubs" })`Hubs`}
+          </CollapsibleSectionHeader>
+        </div>
+        {props.onNewHub ? (
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            data-testid="sidebar-new-hub-button"
+            aria-label={gt`New Project Hub`}
+            title={gt`New Project Hub`}
+            onClick={props.onNewHub}
+          >
+            <PlusIcon aria-hidden />
+          </Button>
+        ) : null}
       </div>
-      {expanded ? (
+      {expanded && props.entries.length > 0 ? (
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}

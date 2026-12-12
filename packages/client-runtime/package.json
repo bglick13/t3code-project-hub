@@ -827,6 +827,10 @@
     "./project-hub-threads": {
       "types": "./src/projectHubThreads.ts",
       "default": "./src/projectHubThreads.ts"
+    },
+    "./project-hub-new-hub": {
+      "types": "./src/projectHubNewHub.ts",
+      "default": "./src/projectHubNewHub.ts"
     }
   },
   "scripts": {

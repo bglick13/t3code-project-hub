@@ -155,6 +155,15 @@ let mockSummaries = new Map<string, ProjectHubSummary>();
 
 vi.mock("./projectHubAtoms", () => ({
   projectHubSummariesAcrossAtom: () => Atom.make(mockSummaries),
+  projectHubEnablePermittedEnvironmentsAtom: () => Atom.make(new Set()),
+}));
+
+vi.mock("./NewProjectHubSheet", () => ({
+  NewProjectHubSheet: () => null,
+}));
+
+vi.mock("../../state/environments", () => ({
+  useEnvironments: () => ({ environments: [] }),
 }));
 
 import { ProjectHubSidebarSection } from "./ProjectHubSidebarSection";
