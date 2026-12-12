@@ -35,6 +35,7 @@ import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import * as ProjectArtifactService from "../../../projectHub/ProjectArtifactService.ts";
 import * as ProjectArtifactShareService from "../../../projectHub/ProjectArtifactShareService.ts";
+import { DREAM_INPUT_PAGE_SIZE } from "../../../projectHub/ProjectDreamService.ts";
 import { type ProjectHubDomainError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
 import { pageMemoryContent } from "../../../projectHub/ProjectMemoryService.ts";
@@ -1879,9 +1880,10 @@ const makeHandlers = (
                   capReached: result.capReached,
                   page: {
                     offset: result.offset,
-                    limit: input.limit ?? 10,
+                    limit: input.limit ?? DREAM_INPUT_PAGE_SIZE,
                     totalLines: result.inputs.length,
-                    nextOffset: result.remaining > 0 ? result.nextOffset : null,
+                    nextOffset:
+                      result.remaining > 0 && !result.capReached ? result.nextOffset : null,
                   },
                 };
               }

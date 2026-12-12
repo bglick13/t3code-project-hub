@@ -870,6 +870,17 @@ const isProviderAdapterRuntimeRequestResponseError = Schema.is(
   ProviderAdapter.ProviderAdapterRuntimeRequestResponseError,
 );
 
+// `never` also rejects browser, app, and destructive MCP tool prompts before the client sees them.
+const CODEX_UNATTENDED_MCP_APPROVAL_POLICY = {
+  granular: {
+    mcp_elicitations: true,
+    request_permissions: false,
+    rules: false,
+    sandbox_approval: false,
+    skill_approval: false,
+  },
+} as const satisfies CodexSchema.V2TurnStartParams__AskForApproval;
+
 function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   readonly approvalPolicy: CodexSchema.V2TurnStartParams__AskForApproval;
   readonly approvalsReviewer: CodexSchema.V2TurnStartParams__ApprovalsReviewer;
@@ -902,16 +913,7 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
       };
     case "full-access":
       return {
-        // `never` also rejects browser and app access prompts before the client sees them.
-        approvalPolicy: {
-          granular: {
-            mcp_elicitations: true,
-            request_permissions: false,
-            rules: false,
-            sandbox_approval: false,
-            skill_approval: false,
-          },
-        },
+        approvalPolicy: CODEX_UNATTENDED_MCP_APPROVAL_POLICY,
         approvalsReviewer: "user",
         sandboxPolicy: {
           type: "dangerFullAccess",
@@ -955,6 +957,7 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     readonly modelSelection: ModelSelection;
     readonly models?: ReadonlyArray<ServerProviderModel>;
     readonly hasT3Mcp?: boolean;
+    readonly isScopedMcpSession?: boolean;
     readonly agentFeedback?: AgentFeedbackMode;
     readonly browserToolsAvailable?: boolean;
     readonly deviceToolsAvailable?: boolean;
@@ -969,7 +972,9 @@ export const buildCodexTurnStartParams = Effect.fn("CodexAdapterV2.buildCodexTur
     const approvalPolicy =
       input.runtimePolicy.approvalPolicy === undefined
         ? runtimeModeDefaults.approvalPolicy
-        : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
+        : input.isScopedMcpSession === true && input.runtimePolicy.approvalPolicy === "never"
+          ? CODEX_UNATTENDED_MCP_APPROVAL_POLICY
+          : yield* decodeTurnApprovalPolicy(input.runtimePolicy.approvalPolicy);
     const baseSandboxPolicy =
       input.runtimePolicy.sandboxPolicy === undefined
         ? runtimeModeDefaults.sandboxPolicy
@@ -1853,7 +1858,13 @@ export function codexThreadRuntimeParams(input: {
     ...(input.runtimePolicy?.cwd == null ? {} : { cwd: input.runtimePolicy.cwd }),
     ...(input.modelSelection === undefined ? {} : { model: input.modelSelection.model }),
     ...(isReadOnlySandbox ? { sandbox: "read-only" as const } : {}),
-    ...(isReadOnlySandbox && neverApprovalPolicy ? { approvalPolicy: "never" as const } : {}),
+    ...(isReadOnlySandbox && neverApprovalPolicy
+      ? {
+          approvalPolicy: isScopedMcpSession
+            ? CODEX_UNATTENDED_MCP_APPROVAL_POLICY
+            : ("never" as const),
+        }
+      : {}),
     config: {
       ...CODEX_THREAD_CONFIG,
       ...(input.reasoningEffort === undefined
@@ -1910,6 +1921,14 @@ export function codexThreadRuntimeParams(input: {
                   required: false,
                   enabled_tools: allowedMainTools,
                   disabled_tools: [],
+                  ...(neverApprovalPolicy
+                    ? {
+                        default_tools_approval_mode: "approve",
+                        tools: Object.fromEntries(
+                          allowedMainTools.map((tool) => [tool, { approval_mode: "approve" }]),
+                        ),
+                      }
+                    : {}),
                 };
               }
               if (allowedDirectTools.length > 0) {
@@ -1924,6 +1943,14 @@ export function codexThreadRuntimeParams(input: {
                   enabled_tools: allowedDirectTools,
                   disabled_tools: [],
                   omit_tools_from: ["code_mode", "deferred"],
+                  ...(neverApprovalPolicy
+                    ? {
+                        default_tools_approval_mode: "approve",
+                        tools: Object.fromEntries(
+                          allowedDirectTools.map((tool) => [tool, { approval_mode: "approve" }]),
+                        ),
+                      }
+                    : {}),
                 };
               }
               const disabledPlugins =
@@ -7132,12 +7159,22 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                 : CODEX_T3_MCP_SERVER;
               return payload.serverName === expectedServer;
             })();
+            const isScopedSession =
+              mcpSession?.allowedTools !== undefined && mcpSession.allowedTools.size > 0;
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
-            if (
+            if (isScopedSession) {
+              if (isScopedAllowedT3Elicitation) {
+                return acceptance;
+              }
+              if (context.input.runtimePolicy.approvalPolicy === "never") {
+                return {
+                  action: "decline",
+                } satisfies CodexSchema.McpServerElicitationRequestResponse;
+              }
+            } else if (
               ownRequest === undefined &&
-              (context.input.runtimePolicy.runtimeMode === "full-access" ||
-                isScopedAllowedT3Elicitation)
+              context.input.runtimePolicy.runtimeMode === "full-access"
             ) {
               return acceptance;
             }
@@ -8731,6 +8768,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
               runtimePolicy: turnInput.runtimePolicy,
               modelSelection: turnInput.modelSelection,
               hasT3Mcp: mcpSession !== undefined,
+              isScopedMcpSession: mcpSession?.allowedTools !== undefined,
               agentFeedback: turnInput.agentFeedback ?? "off",
               browserToolsAvailable: mcpSession?.browserToolsAvailable ?? true,
               deviceToolsAvailable: mcpSession?.capabilities?.has("device") ?? false,

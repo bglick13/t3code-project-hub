@@ -2339,8 +2339,18 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         assert.notProperty(startConfig.config, "mcp_servers.native-stdio-mcp.env.T3CODE_THREAD_ID");
 
         // Dream workers launched in full-access with read-only sandboxPolicy MUST receive
-        // sandbox: "read-only" on thread/start and sandboxPolicy: { type: "readOnly" } with
-        // approvalPolicy: "never" on turn/start (never dangerFullAccess).
+        // sandbox: "read-only" on thread/start, sandboxPolicy: { type: "readOnly" } on turn/start
+        // (never dangerFullAccess), and granular mcp_elicitations-only approvalPolicy plus
+        // per-tool MCP auto-approval so Codex never rejects project_memory under `never`.
+        const expectedUnattendedMcpApprovalPolicy = {
+          granular: {
+            mcp_elicitations: true,
+            request_permissions: false,
+            rules: false,
+            sandbox_approval: false,
+            skill_approval: false,
+          },
+        };
         const dreamReadOnlyPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -2355,16 +2365,198 @@ describe("CodexAdapterV2 post-settle continuation", () => {
           modelSelection: turnInput.modelSelection,
         });
         assert.equal(dreamStartConfig.sandbox, "read-only");
-        assert.equal(dreamStartConfig.approvalPolicy, "never");
+        assert.deepEqual(dreamStartConfig.approvalPolicy, expectedUnattendedMcpApprovalPolicy);
+        assert.deepEqual(dreamStartConfig.config.mcp_servers, {
+          "t3-code": {
+            url: "http://127.0.0.1:43123/mcp",
+            tool_timeout_sec: 3_900,
+            http_headers: { Authorization: "Bearer codex-dream-token" },
+            enabled: true,
+            required: false,
+            enabled_tools: ["project_memory"],
+            disabled_tools: [],
+            default_tools_approval_mode: "approve",
+            tools: { project_memory: { approval_mode: "approve" } },
+          },
+        });
         const dreamTurnParams = yield* CodexAdapterV2.buildCodexTurnStartParams({
           nativeThreadId: "native-dream-readonly",
           codexInput: [{ type: "text", text: "dream consolidation" }],
           runtimePolicy: dreamReadOnlyPolicy,
           modelSelection: turnInput.modelSelection,
           hasT3Mcp: true,
+          isScopedMcpSession: true,
         });
-        assert.equal(dreamTurnParams.approvalPolicy, "never");
+        assert.deepEqual(dreamTurnParams.approvalPolicy, expectedUnattendedMcpApprovalPolicy);
         assert.deepEqual(dreamTurnParams.sandboxPolicy, { type: "readOnly" });
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.mergeAll(
+            IdAllocator.layer,
+            McpProviderSessions.layer,
+            NodeServices.layer,
+            NodeCrypto.layer,
+          ),
+        ),
+      ),
+  );
+
+  it.effect(
+    "codex dream readOnly never-approval turns allow scoped project_memory elicitations and auto-decline disallowed tools without prompting",
+    () =>
+      Effect.gen(function* () {
+        const scenario = "dream-unattended-readonly-codex";
+        const nativeThreadId = `native-${scenario}`;
+        const nativeTurnId = `turn-${scenario}`;
+        const prompt = "Consolidate project memory unattended.";
+        const pending = yield* Queue.unbounded<OrchestrationV2RuntimeRequest>();
+        const dreamPolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        });
+        const expectedTurnStart = yield* CodexAdapterV2.buildCodexTurnStartParams({
+          nativeThreadId,
+          codexInput: [{ type: "text", text: prompt }],
+          runtimePolicy: dreamPolicy,
+          modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+          hasT3Mcp: true,
+          isScopedMcpSession: true,
+          browserToolsAvailable: false,
+        });
+        const harness = yield* makeCodexReplayHarness(
+          makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...codexReplayPreamble({
+                nativeThreadId,
+                nativeTurnId,
+                prompt,
+                turnPolicy: {
+                  approvalPolicy: expectedTurnStart.approvalPolicy,
+                  sandboxPolicy: { type: "readOnly" },
+                  ...(expectedTurnStart.additionalContext === undefined
+                    ? {}
+                    : { additionalContext: expectedTurnStart.additionalContext }),
+                } as never,
+              }),
+              // Allowed scoped t3-code.project_memory call -> auto-accepted unattended.
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 20,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling project_memory (dream_inputs)?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 20, result: { action: "accept", content: {} } },
+              },
+              // Disallowed tool on t3-code -> auto-declined unattended (never accepted via full-access).
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 21,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "t3-code",
+                    mode: "form",
+                    message: "Allow calling delegate_task?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "delegate_task" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 21, result: { action: "decline" } },
+              },
+              // Non-t3 server -> auto-declined unattended without waiting for user input.
+              {
+                type: "emit_inbound",
+                frame: {
+                  id: 22,
+                  method: "mcpServer/elicitation/request",
+                  params: {
+                    threadId: nativeThreadId,
+                    turnId: nativeTurnId,
+                    serverName: "other-mcp",
+                    mode: "form",
+                    message: "Allow other-mcp project_memory?",
+                    _meta: { codex_approval_kind: "mcp_tool_call", tool_name: "project_memory" },
+                    requestedSchema: { type: "object", properties: {} },
+                  },
+                },
+              },
+              {
+                type: "expect_outbound",
+                frame: { id: 22, result: { action: "decline" } },
+              },
+              {
+                type: "emit_inbound",
+                frame: {
+                  method: "turn/completed",
+                  params: {
+                    threadId: nativeThreadId,
+                    turn: makeCodexReplayTurn({ id: nativeTurnId, status: "completed" }),
+                  },
+                },
+              },
+            ],
+          }),
+          (event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Queue.offer(pending, event.runtimeRequest)
+              : Effect.void,
+        );
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        yield* sessions.set({
+          environmentId: EnvironmentId.make("env-codex-dream-unattended"),
+          threadId: harness.threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-codex-dream-unattended"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          endpoint: "http://127.0.0.1:43123/mcp",
+          authorizationHeader: "Bearer codex-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(["project_memory"]),
+        });
+        const turnInput = makeCodexTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("dream-codex-unattended-attempt"),
+          text: prompt,
+        });
+        yield* harness.runtime.startTurn({
+          ...turnInput,
+          runtimePolicy: {
+            ...turnInput.runtimePolicy,
+            runtimeMode: "full-access",
+            approvalPolicy: "never",
+            sandboxPolicy: { type: "readOnly" },
+          },
+        });
+        yield* harness.firstTerminal;
+        assert.equal(yield* Queue.size(pending), 0);
+        assert.deepEqual(
+          harness.terminalEvents().map((event) => event.status),
+          ["completed"],
+        );
       }).pipe(
         Effect.scoped,
         Effect.provide(
