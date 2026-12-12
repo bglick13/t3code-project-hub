@@ -424,6 +424,53 @@ describe("NewProjectHubSheet", () => {
     }
   });
 
+  it("omits goal when blank so re-enabling a disabled Hub preserves its saved goal", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    resetMocks();
+    const onOpenProjectHub = vi.fn();
+    const registry = AtomRegistry.make();
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root.render(
+          <RegistryContext.Provider value={registry}>
+            <NewProjectHubSheet
+              projects={[makeProject("alpha", "Alpha")]}
+              summaries={new Map()}
+              onClose={vi.fn()}
+              onOpenProjectHub={onOpenProjectHub}
+            />
+          </RegistryContext.Provider>,
+        );
+      });
+
+      const submitBtn = Array.from(container.querySelectorAll("button")).find(
+        (b) => b.textContent === "Create Hub",
+      )!;
+      await act(async () => {
+        submitBtn.click();
+      });
+
+      expect(mocks.enableHub).toHaveBeenCalledTimes(1);
+      expect(mocks.enableHub).toHaveBeenCalledWith({
+        environmentId: envPrimary,
+        input: {
+          projectId: ProjectId.make("alpha"),
+          createCoordinatorThread: true,
+        },
+      });
+      expect(
+        "goal" in (mocks.enableHub.mock.calls[0]![0] as { input: Record<string, unknown> }).input,
+      ).toBe(false);
+      expect(onOpenProjectHub).toHaveBeenCalledWith(envPrimary, ProjectId.make("alpha"));
+    } finally {
+      act(() => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("respects permission gating for create and enable", async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     resetMocks();

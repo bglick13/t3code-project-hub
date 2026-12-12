@@ -343,7 +343,6 @@ describe("NewProjectHubDialog", () => {
       environmentId: envLocal,
       input: {
         projectId: createdProjectId,
-        goal: "",
         createCoordinatorThread: true,
       },
     });
@@ -353,6 +352,31 @@ describe("NewProjectHubDialog", () => {
         `/project-hub/${envLocal}/${createdProjectId}`,
       );
     });
+  });
+
+  it("omits goal when blank so re-enabling a disabled Hub preserves its saved goal", async () => {
+    resetMocks();
+    mocks.projects = [makeProject("alpha", "Alpha")];
+    const onClose = vi.fn();
+
+    const registry = AtomRegistry.make();
+    await using _screen = await render(
+      <RegistryContext.Provider value={registry}>
+        <NewProjectHubDialog open onClose={onClose} />
+      </RegistryContext.Provider>,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Create Hub" }));
+
+    expect(mocks.enableHub).toHaveBeenCalledExactlyOnceWith({
+      environmentId: envLocal,
+      input: {
+        projectId: ProjectId.make("alpha"),
+        createCoordinatorThread: true,
+      },
+    });
+    expect("goal" in mocks.enableHub.mock.calls[0]![0]!.input).toBe(false);
+    expect(onClose).toHaveBeenCalledOnce();
   });
 
   it("hides New project mode when project creation permission is denied and disables submit when Hub enable is denied", async () => {

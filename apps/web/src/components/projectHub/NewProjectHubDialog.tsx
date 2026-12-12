@@ -276,11 +276,12 @@ export function NewProjectHubDialog(props: {
 
   const enableCreatedProject = async (created: CreatedProjectPendingHubEnable) => {
     setSubmissionState({ _tag: "enabling_created", created });
+    const trimmedGoal = goal.trim();
     const enableResult = await enableHub({
       environmentId: created.environmentId,
       input: {
         projectId: created.projectId,
-        goal: goal.trim(),
+        ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
         createCoordinatorThread: true,
       },
     });
@@ -349,11 +350,12 @@ export function NewProjectHubDialog(props: {
         environmentId: selectedCandidate.environmentId,
         projectId: selectedCandidate.project.id,
       });
+      const trimmedGoal = goal.trim();
       const result = await enableHub({
         environmentId: selectedCandidate.environmentId,
         input: {
           projectId: selectedCandidate.project.id,
-          goal: goal.trim(),
+          ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
           createCoordinatorThread: true,
         },
       });
@@ -396,11 +398,12 @@ export function NewProjectHubDialog(props: {
         environmentId: existing.environmentId,
         projectId: existing.id,
       });
+      const trimmedGoal = goal.trim();
       const enableResult = await enableHub({
         environmentId: existing.environmentId,
         input: {
           projectId: existing.id,
-          goal: goal.trim(),
+          ...(trimmedGoal.length > 0 ? { goal: trimmedGoal } : {}),
           createCoordinatorThread: true,
         },
       });
